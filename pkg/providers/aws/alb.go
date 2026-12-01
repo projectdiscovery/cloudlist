@@ -164,10 +164,10 @@ func (ep *elbV2Provider) getLoadBalancers(albClient *elbv2.ELBV2) ([]*elbv2.Load
 			return nil, err
 		}
 		loadBalancers = append(loadBalancers, lbOutput.LoadBalancers...)
-		if aws.StringValue(req.Marker) == "" {
+		if aws.StringValue(lbOutput.NextMarker) == "" {
 			break
 		}
-		req.SetMarker(aws.StringValue(req.Marker))
+		req.SetMarker(aws.StringValue(lbOutput.NextMarker))
 	}
 	return loadBalancers, nil
 }
