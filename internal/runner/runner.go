@@ -112,6 +112,11 @@ func (r *Runner) Enumerate() {
 		if err != nil {
 			gologger.Fatal().Msgf("Could not create output file %s: %s\n", r.options.Output, err)
 		}
+		defer func() {
+			if err := outputFile.Close(); err != nil {
+				gologger.Error().Msgf("Could not close output file %s: %s\n", r.options.Output, err)
+			}
+		}()
 		output = outputFile
 	}
 
@@ -325,12 +330,16 @@ func writeOutputString(output *os.File, data string) {
 	if output == nil || data == "" {
 		return
 	}
-	_, _ = output.WriteString(data)
+	if _, err := output.WriteString(data); err != nil {
+		gologger.Fatal().Msgf("Could not write to output file %s: %s\n", output.Name(), err)
+	}
 }
 
 func writeOutputBytes(output *os.File, data []byte) {
 	if output == nil || len(data) == 0 {
 		return
 	}
-	_, _ = output.Write(data)
+	if _, err := output.Write(data); err != nil {
+		gologger.Fatal().Msgf("Could not write to output file %s: %s\n", output.Name(), err)
+	}
 }
