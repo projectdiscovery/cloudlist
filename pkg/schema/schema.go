@@ -253,43 +253,68 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	for key, value := range rawMap {
 		switch key {
 		case "account_ids", "exclude_account_ids", "urls", "services", "exclude_services", "project_ids", "exclude_project_ids":
-			if valueArr, ok := value.([]interface{}); ok {
-				var strArr []string
-				for _, v := range valueArr {
-					switch v := v.(type) {
-					case string:
-						strArr = append(strArr, v)
-					case int:
-						if key == "account_ids" || key == "exclude_account_ids" {
-							strArr = append(strArr, fmt.Sprintf("%012d", v))
-						} else {
-							strArr = append(strArr, fmt.Sprint(v))
-						}
-					case float64:
-						if key == "account_ids" || key == "exclude_account_ids" {
-							strArr = append(strArr, fmt.Sprintf("%012.0f", v))
-						} else {
-							strArr = append(strArr, fmt.Sprint(v))
-						}
-					default:
-						return fmt.Errorf("unsupported type %T in %s", v, key)
-					}
-				}
-				(*ob)[key] = strings.Join(strArr, ",")
+			if value == nil {
+				continue
 			}
+			// accept a yaml list as well as a single value (which may itself
+			// be comma separated), instead of silently dropping it
+			values, ok := value.([]interface{})
+			if !ok {
+				values = []interface{}{value}
+			}
+			var strArr []string
+			for _, v := range values {
+				str, err := optionListItem(key, v)
+				if err != nil {
+					return err
+				}
+				strArr = append(strArr, str)
+			}
+			(*ob)[key] = strings.Join(strArr, ",")
 		case "headers":
-			if valueMap, ok := value.(map[interface{}]interface{}); ok {
-				var strArr []string
-				for k, v := range valueMap {
-					strArr = append(strArr, fmt.Sprintf("%s: %s", k, v))
-				}
-				(*ob)[key] = strings.Join(strArr, ",")
+			if value == nil {
+				continue
 			}
+			valueMap, ok := value.(map[interface{}]interface{})
+			if !ok {
+				return fmt.Errorf("unsupported type %T in %s, expected a map", value, key)
+			}
+			var strArr []string
+			for k, v := range valueMap {
+				strArr = append(strArr, fmt.Sprintf("%s: %s", k, v))
+			}
+			(*ob)[key] = strings.Join(strArr, ",")
 		default:
 			(*ob)[key] = fmt.Sprint(value)
 		}
 	}
 	return nil
+}
+
+// optionListItem converts a single yaml value of a list-type option to a string.
+// Numeric account ids are zero padded to the 12 digits of an AWS account id.
+func optionListItem(key string, v interface{}) (string, error) {
+	isAccountID := key == "account_ids" || key == "exclude_account_ids"
+	switch v := v.(type) {
+	case string:
+		return v, nil
+	case int:
+		if isAccountID {
+			return fmt.Sprintf("%012d", v), nil
+		}
+		return fmt.Sprint(v), nil
+	case int64:
+		if isAccountID {
+			return fmt.Sprintf("%012d", v), nil
+		}
+		return fmt.Sprint(v), nil
+	case float64:
+		if isAccountID {
+			return fmt.Sprintf("%012.0f", v), nil
+		}
+		return fmt.Sprint(v), nil
+	}
+	return "", fmt.Errorf("unsupported type %T in %s", v, key)
 }
 
 // GetMetadata returns the value for a key if it exists.
