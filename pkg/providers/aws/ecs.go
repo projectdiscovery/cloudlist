@@ -181,10 +181,10 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 							}
 						}
 
-						if aws.StringValue(listTasksInputReq.NextToken) == "" {
+						if aws.StringValue(tasksOutput.NextToken) == "" {
 							break
 						}
-						listTasksInputReq.SetNextToken(*listTasksInputReq.NextToken)
+						listTasksInputReq.SetNextToken(aws.StringValue(tasksOutput.NextToken))
 					}
 				}
 
