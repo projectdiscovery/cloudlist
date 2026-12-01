@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/ecs"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 )
 
 // ecsProvider is a provider for aws ecs API
@@ -64,6 +65,9 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 	wg.Wait()
 	if len(errs) > 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("ecs: all workers failed: %v", errs)
+	}
+	if len(errs) > 0 {
+		gologger.Warning().Msgf("[aws] ecs: returning partial results, %d worker(s) failed: %v", len(errs), errs)
 	}
 	return list, nil
 }
