@@ -49,10 +49,14 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 						mu.Unlock()
 					}
 				}()
-				if resources, err := ep.listECSResources(ecsClient, ec2Client); err == nil {
-					mu.Lock()
+				resources, err := ep.listECSResources(ecsClient, ec2Client)
+				mu.Lock()
+				defer mu.Unlock()
+				if resources != nil {
 					list.Merge(resources)
-					mu.Unlock()
+				}
+				if err != nil {
+					errs = append(errs, err)
 				}
 			}(ecsClients[index], ec2Clients[index])
 		}
@@ -72,7 +76,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 	for {
 		clustersOutput, err := ecsClient.ListClusters(req)
 		if err != nil {
-			return nil, err
+			return list, err
 		}
 
 		for _, clusterArn := range clustersOutput.ClusterArns {
@@ -83,7 +87,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 			for {
 				servicesOutput, err := ecsClient.ListServices(listServicesInputReq)
 				if err != nil {
-					return nil, errors.Wrap(err, "could not list ECS services")
+					return list, errors.Wrap(err, "could not list ECS services")
 				}
 
 				for _, serviceArn := range servicesOutput.ServiceArns {
@@ -96,7 +100,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 					for {
 						tasksOutput, err := ecsClient.ListTasks(listTasksInputReq)
 						if err != nil {
-							return nil, errors.Wrap(err, "could not list tasks")
+							return list, errors.Wrap(err, "could not list tasks")
 						}
 						if len(tasksOutput.TaskArns) == 0 {
 							break
@@ -108,7 +112,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 
 						describeTasksOutput, err := ecsClient.DescribeTasks(describeTasksInput)
 						if err != nil {
-							return nil, errors.Wrap(err, "could not describe tasks")
+							return list, errors.Wrap(err, "could not describe tasks")
 						}
 
 						for _, task := range describeTasksOutput.Tasks {
@@ -126,7 +130,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 
 								describeContainerInstancesOutput, err := ecsClient.DescribeContainerInstances(describeContainerInstancesInput)
 								if err != nil {
-									return nil, errors.Wrap(err, "could not describe container instances")
+									return list, errors.Wrap(err, "could not describe container instances")
 								}
 
 								for _, containerInstance := range describeContainerInstancesOutput.ContainerInstances {
