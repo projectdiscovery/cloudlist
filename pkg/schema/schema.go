@@ -238,6 +238,35 @@ func (o Options) collectListValues(key string) []string {
 	return values
 }
 
+// optionText holds the text of a yaml scalar or of each item of a yaml list.
+type optionText []string
+
+func (o *optionText) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var list []string
+	if err := unmarshal(&list); err == nil {
+		*o = list
+		return nil
+	}
+	var single string
+	if err := unmarshal(&single); err != nil {
+		return err
+	}
+	*o = []string{single}
+	return nil
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // OptionBlock is a single option on which operation is possible
 type OptionBlock map[string]string
 
@@ -247,6 +276,11 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	if err := unmarshal(&rawMap); err != nil {
 		return err
 	}
+	// Read the same values as text too: yaml.v2 resolves an unquoted
+	// 012345670123 as an octal number, which changes the account id.
+	// Decoding into strings keeps the text as written.
+	var textMap map[string]optionText
+	_ = unmarshal(&textMap)
 	// Initialize the OptionBlock
 	*ob = make(OptionBlock)
 	// Convert raw map to OptionBlock and handle special cases
@@ -262,9 +296,14 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 			if !ok {
 				values = []interface{}{value}
 			}
+			texts := textMap[key]
 			var strArr []string
-			for _, v := range values {
-				str, err := optionListItem(key, v)
+			for i, v := range values {
+				text := ""
+				if len(texts) == len(values) {
+					text = texts[i]
+				}
+				str, err := optionListItem(key, v, text)
 				if err != nil {
 					return err
 				}
@@ -293,8 +332,15 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // optionListItem converts a single yaml value of a list-type option to a string.
 // Numeric account ids are zero padded to the 12 digits of an AWS account id.
-func optionListItem(key string, v interface{}) (string, error) {
+func optionListItem(key string, v interface{}, text string) (string, error) {
 	isAccountID := key == "account_ids" || key == "exclude_account_ids"
+	if _, isString := v.(string); isAccountID && !isString && isDigits(text) {
+		// keep the digits as written, only restore the padding
+		if len(text) < 12 {
+			text = strings.Repeat("0", 12-len(text)) + text
+		}
+		return text, nil
+	}
 	switch v := v.(type) {
 	case string:
 		return v, nil

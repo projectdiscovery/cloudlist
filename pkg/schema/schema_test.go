@@ -213,3 +213,25 @@ func TestOptionBlockRejectsUnsupportedListValue(t *testing.T) {
 	err = yaml.Unmarshal([]byte("- provider: aws\n  headers: not-a-map\n"), &options)
 	require.Error(t, err)
 }
+
+func TestOptionBlockKeepsOctalLookingAccountIDs(t *testing.T) {
+	data := `
+- provider: aws
+  account_ids: 012345670123
+  exclude_account_ids:
+    - 012345670124
+    - 123456789012
+`
+	var options Options
+	err := yaml.Unmarshal([]byte(data), &options)
+	require.NoError(t, err)
+	require.Len(t, options, 1)
+
+	value, ok := options[0].GetMetadata("account_ids")
+	require.True(t, ok)
+	require.Equal(t, "012345670123", value)
+
+	value, ok = options[0].GetMetadata("exclude_account_ids")
+	require.True(t, ok)
+	require.Equal(t, "012345670124,123456789012", value)
+}
