@@ -19,7 +19,12 @@ type ListProjectsRequest struct {
 }
 
 type ListProjectsResponse struct {
-	Projects []Project `json:"projects"`
+	Projects   []Project `json:"projects"`
+	Pagination struct {
+		Count int64  `json:"count"`
+		Next  *int64 `json:"next"`
+		Prev  *int64 `json:"prev"`
+	} `json:"pagination"`
 }
 
 // Project houses all the information vercel offers about a project via their api
