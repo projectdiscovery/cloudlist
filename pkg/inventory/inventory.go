@@ -60,6 +60,7 @@ var Providers = map[string][]string{
 	"digitalocean": digitalocean.Services,
 	"gcp":          gcp.Services,
 	"scw":          scaleway.Services,
+	"scaleway":     scaleway.Services,
 	"azure":        azure.Services,
 	"cloudflare":   cloudflare.Services,
 	"heroku":       heroku.Services,
@@ -76,6 +77,7 @@ var Providers = map[string][]string{
 	"kubernetes":   k8s.Services,
 	"vercel":       vercel.Services,
 	"custom":       custom.Services,
+	"dnssimple":    dnssimple.Services,
 }
 
 func GetProviders() []string {
