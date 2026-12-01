@@ -34,7 +34,9 @@ func (d *domainProvider) GetResource(ctx context.Context) (*schema.Resources, er
 			break
 		}
 		for _, domain := range *domainList.Domains {
-
+			if domain.Name == nil || *domain.Name == "" {
+				continue
+			}
 			list.Append(&schema.Resource{
 				Provider: providerName,
 				DNSName:  *domain.Name,
@@ -42,11 +44,21 @@ func (d *domainProvider) GetResource(ctx context.Context) (*schema.Resources, er
 				Service:  d.name(),
 			})
 		}
-		if *domainList.Paging.TotalItems <= (*domainList.Paging.PageSize * *domainList.Paging.CurrentPage) {
+		if !hasNextPage(domainList.Paging) {
 			break
 		}
 		page++
 	}
 
 	return list, nil
+}
+
+// hasNextPage reports whether the listing has more pages after the current one.
+// A response that leaves out the paging block or any of its counters is read as
+// the last page.
+func hasNextPage(paging *namecheap.DomainsGetListPaging) bool {
+	if paging == nil || paging.TotalItems == nil || paging.PageSize == nil || paging.CurrentPage == nil {
+		return false
+	}
+	return *paging.TotalItems > *paging.PageSize**paging.CurrentPage
 }
