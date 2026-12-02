@@ -39,18 +39,6 @@ func New(options *Options) (*Runner, error) {
 		}
 	}
 
-	// CLI overrides config
-	if len(options.Services) == 0 {
-		options.Services = append(options.Services, config.GetServiceNames()...)
-	}
-	if len(options.ExcludeServices) == 0 {
-		options.ExcludeServices = append(options.ExcludeServices, config.GetExcludeServiceNames()...)
-	}
-
-	// assign default services if not provided
-	if len(options.Services) == 0 {
-		options.Services = append(options.Services, defaultServices...)
-	}
 	if len(options.Providers) == 0 {
 		options.Providers = append(options.Providers, defaultProviders...)
 	}
@@ -58,18 +46,12 @@ func New(options *Options) (*Runner, error) {
 	return &Runner{config: config, options: options}, nil
 }
 
-// Enumerate performs the cloudlist enumeration process
-func (r *Runner) Enumerate() {
+// providerConfig returns the provider blocks to enumerate. The -service and
+// -exclude-service flags override the blocks when given; otherwise every block
+// keeps its own services and exclude_services, so one provider's filter does
+// not leak into another provider that has a service with the same name.
+func (r *Runner) providerConfig() schema.Options {
 	finalConfig := schema.Options{}
-	services := []string{}
-	if r.options.Services != nil {
-		services = r.options.Services
-	}
-	excludeServices := []string{}
-	if r.options.ExcludeServices != nil {
-		excludeServices = r.options.ExcludeServices
-	}
-
 	for _, item := range r.config {
 		if item == nil {
 			continue
@@ -77,11 +59,11 @@ func (r *Runner) Enumerate() {
 		if _, ok := item["id"]; !ok {
 			item["id"] = ""
 		}
-		if len(services) > 0 {
-			item["services"] = strings.Join(services, ",")
+		if len(r.options.Services) > 0 {
+			item["services"] = strings.Join(r.options.Services, ",")
 		}
-		if len(excludeServices) > 0 {
-			item["exclude_services"] = strings.Join(excludeServices, ",")
+		if len(r.options.ExcludeServices) > 0 {
+			item["exclude_services"] = strings.Join(r.options.ExcludeServices, ",")
 		}
 		if r.options.ExtendedMetadata {
 			item["extended_metadata"] = "true"
@@ -100,6 +82,12 @@ func (r *Runner) Enumerate() {
 			finalConfig = append(finalConfig, item)
 		}
 	}
+	return finalConfig
+}
+
+// Enumerate performs the cloudlist enumeration process
+func (r *Runner) Enumerate() {
+	finalConfig := r.providerConfig()
 
 	inventory, err := r.newInventory(finalConfig)
 	if err != nil {

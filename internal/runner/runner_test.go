@@ -100,3 +100,61 @@ func TestNewWithAutoDiscoveryIgnoresProviderConfig(t *testing.T) {
 	}
 	require.Equal(t, autoDiscoveryProviders, providers)
 }
+
+func newRunnerFromConfig(t *testing.T, yamlConfig string, options *Options) *Runner {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "provider-config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(yamlConfig), 0o600))
+	options.ProviderConfig = path
+	r, err := New(options)
+	require.NoError(t, err)
+	return r
+}
+
+// a provider's service filters must stay with that provider: several providers
+// (azure, cloudflare, ovh, ...) have a service called "dns"
+func TestProviderConfigKeepsServicesPerProvider(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: azure
+  id: az
+  exclude_services: [dns]
+- provider: cloudflare
+  id: cf
+`, &Options{})
+
+	blocks := r.providerConfig()
+	require.Len(t, blocks, 2)
+	require.Equal(t, "dns", blocks[0]["exclude_services"])
+	require.NotContains(t, blocks[1], "exclude_services", "cloudflare must not inherit azure's exclude")
+	require.NotContains(t, blocks[1], "services")
+}
+
+func TestProviderConfigServicesFromConfigAreNotShared(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: aws
+  id: a
+  services: [ec2]
+- provider: gcp
+  id: g
+`, &Options{})
+
+	blocks := r.providerConfig()
+	require.Equal(t, "ec2", blocks[0]["services"])
+	require.NotContains(t, blocks[1], "services")
+}
+
+func TestProviderConfigFlagsOverrideEveryBlock(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: azure
+  id: az
+  exclude_services: [dns]
+  services: [vm]
+- provider: cloudflare
+  id: cf
+`, &Options{Services: []string{"dns"}, ExcludeServices: []string{"storage"}})
+
+	for _, block := range r.providerConfig() {
+		require.Equal(t, "dns", block["services"])
+		require.Equal(t, "storage", block["exclude_services"])
+	}
+}

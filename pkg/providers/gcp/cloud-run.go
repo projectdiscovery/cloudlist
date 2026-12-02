@@ -29,7 +29,8 @@ func (d *cloudRunProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	if err != nil {
 		return nil, fmt.Errorf("could not get services: %s", err)
 	}
-	for _, service := range services {
+	for _, item := range services {
+		service := item.service
 		serviceUrl, _ := url.Parse(service.Status.Url)
 
 		var metadata map[string]string
@@ -41,7 +42,7 @@ func (d *cloudRunProvider) GetResource(ctx context.Context) (*schema.Resources, 
 			ID:       d.id,
 			Provider: providerName,
 			DNSName:  serviceUrl.Hostname(),
-			Public:   d.isPublicService(service.Metadata.Name),
+			Public:   d.isPublicService(item.parent + "/services/" + service.Metadata.Name),
 			Service:  d.name(),
 			Metadata: metadata,
 		}
@@ -50,8 +51,16 @@ func (d *cloudRunProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	return list, nil
 }
 
-func (d *cloudRunProvider) getServices() ([]*run.Service, error) {
-	var services []*run.Service
+// cloudRunService pairs a service with the parent it was listed from, so
+// calls that need the full resource name (like IAM policy lookups) can
+// build it.
+type cloudRunService struct {
+	service *run.Service
+	parent  string
+}
+
+func (d *cloudRunProvider) getServices() ([]cloudRunService, error) {
+	var services []cloudRunService
 	for _, project := range d.projects {
 		locationsService := d.run.Projects.Locations.List(fmt.Sprintf("projects/%s", project))
 		locationsResponse, err := locationsService.Do()
@@ -68,14 +77,19 @@ func (d *cloudRunProvider) getServices() ([]*run.Service, error) {
 				gologger.Warning().Msgf("could not list cloud run services for %s: %s", parent, err)
 				continue
 			}
-			services = append(services, servicesResponse.Items...)
+			for _, service := range servicesResponse.Items {
+				services = append(services, cloudRunService{service: service, parent: parent})
+			}
 		}
 	}
 	return services, nil
 }
 
-func (d *cloudRunProvider) isPublicService(serviceName string) bool {
-	serviceIAMPolicy, err := d.run.Projects.Locations.Services.GetIamPolicy(serviceName).Do()
+// isPublicService takes the full resource name
+// (projects/{project}/locations/{location}/services/{service}); the API
+// rejects the bare service name with a 404.
+func (d *cloudRunProvider) isPublicService(resourceName string) bool {
+	serviceIAMPolicy, err := d.run.Projects.Locations.Services.GetIamPolicy(resourceName).Do()
 	if err == nil {
 		for _, binding := range serviceIAMPolicy.Bindings {
 			if binding.Role == "roles/run.invoker" {

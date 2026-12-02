@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/pkg/errors"
@@ -134,6 +135,14 @@ func (c *vercelClient) ListProjects(req ListProjectsRequest) (res ListProjectsRe
 	apiRequest := newApiRequest("GET", "/v8/projects", &res)
 	if c.config.Teamid != "" {
 		apiRequest.Query.Add("teamId", c.config.Teamid)
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	apiRequest.Query.Add("limit", strconv.FormatInt(limit, 10))
+	if req.Until > 0 {
+		apiRequest.Query.Add("until", strconv.FormatInt(req.Until, 10))
 	}
 	err = c.Call(apiRequest)
 	if err != nil {

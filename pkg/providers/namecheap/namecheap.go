@@ -26,11 +26,11 @@ type Provider struct {
 
 // New creates a new provider client for NameCheap API
 func New(options schema.OptionBlock) (*Provider, error) {
-	apiKey, ok := options.GetMetadata(apiKey)
+	key, ok := options.GetMetadata(apiKey)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: apiKey}
 	}
-	userName, ok := options.GetMetadata(userName)
+	user, ok := options.GetMetadata(userName)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: userName}
 	}
@@ -44,9 +44,9 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	}
 
 	clientOptions := namecheap.ClientOptions{
-		UserName:   userName,
-		ApiUser:    userName,
-		ApiKey:     apiKey,
+		UserName:   user,
+		ApiUser:    user,
+		ApiKey:     key,
 		ClientIp:   publicIp,
 		UseSandbox: false,
 	}
