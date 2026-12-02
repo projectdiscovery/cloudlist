@@ -26,12 +26,12 @@ func (p *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	}
 
 	for _, server := range servers {
-		if server.PublicNet.IPv4.IP != nil {
+		if server.PublicNet.IPv4.IP != nil || server.PublicNet.IPv6.IP != nil {
 			list.Append(&schema.Resource{
 				Provider:   providerName,
 				ID:         p.id,
-				PublicIPv4: server.PublicNet.IPv4.IP.String(),
-				PublicIPv6: server.PublicNet.IPv6.IP.String(),
+				PublicIPv4: ipString(server.PublicNet.IPv4.IP),
+				PublicIPv6: ipString(server.PublicNet.IPv6.IP),
 				Public:     true,
 				Service:    p.name(),
 			})
