@@ -105,7 +105,7 @@ func nameToProvider(value string, block schema.OptionBlock) (schema.Provider, er
 		return digitalocean.New(block)
 	case "gcp":
 		return gcp.New(block)
-	case "scw":
+	case "scw", "scaleway":
 		return scaleway.New(block)
 	case "azure":
 		return azure.New(block)
