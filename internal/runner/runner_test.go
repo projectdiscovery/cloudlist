@@ -2,12 +2,42 @@ package runner
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWriteOutputReportsWriteFailure(t *testing.T) {
+	if helper := os.Getenv("TEST_WRITE_OUTPUT_HELPER"); helper != "" {
+		file, err := os.CreateTemp("", "cloudlist-output")
+		if err != nil {
+			os.Exit(2)
+		}
+		_ = file.Close()
+		if helper == "bytes" {
+			writeOutputBytes(file, []byte("data\n"))
+		} else {
+			writeOutputString(file, "data\n")
+		}
+		os.Exit(0)
+	}
+
+	for _, helper := range []string{"string", "bytes"} {
+		cmd := exec.Command(os.Args[0], "-test.run=TestWriteOutputReportsWriteFailure")
+		cmd.Env = append(os.Environ(), "TEST_WRITE_OUTPUT_HELPER="+helper)
+		err := cmd.Run()
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("%s: write failure did not exit non-zero: %v", helper, err)
+		}
+		if exitErr.ExitCode() != 1 {
+			t.Fatalf("%s: expected exit status 1, got %d", helper, exitErr.ExitCode())
+		}
+	}
+}
 
 func TestSanitizePrivateIPs(t *testing.T) {
 	resource := &schema.Resource{
