@@ -35,6 +35,7 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range ep.regions.Regions {
 		ecsClients, ec2Clients := ep.getEcsAndEc2Clients(region.RegionName)
@@ -58,12 +59,14 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 				}
 				if err != nil {
 					errs = append(errs, err)
+				} else {
+					succeeded++
 				}
 			}(ecsClients[index], ec2Clients[index])
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("ecs: all workers failed: %v", errs)
 	}
 	if len(errs) > 0 {

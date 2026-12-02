@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/ec2"
 	"github.com/aws/aws-sdk-go/service/ecs"
 	"github.com/aws/aws-sdk-go/service/elbv2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,7 +45,10 @@ func TestGetLoadBalancersFollowsNextMarker(t *testing.T) {
 
 	var markers []string
 	sess := newPagingTestSession(t, func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseForm())
+		if !assert.NoError(t, r.ParseForm()) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		markers = append(markers, r.Form.Get("Marker"))
 		w.Header().Set("Content-Type", "text/xml")
 		if r.Form.Get("Marker") == "page2" {
@@ -67,9 +72,15 @@ func TestListECSResourcesFollowsListTasksNextToken(t *testing.T) {
 	var described [][]string
 	sess := newPagingTestSession(t, func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		var in map[string]any
-		require.NoError(t, json.Unmarshal(body, &in))
+		if !assert.NoError(t, json.Unmarshal(body, &in)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 		switch strings.TrimPrefix(r.Header.Get("X-Amz-Target"), "AmazonEC2ContainerServiceV20141113.") {
 		case "ListClusters":
@@ -102,4 +113,42 @@ func TestListECSResourcesFollowsListTasksNextToken(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"", "tasks-page-2"}, listTokens)
 	require.Equal(t, [][]string{{"arn:task-1"}, {"arn:task-2"}}, described)
+}
+
+// newECSRegionTestProvider returns an ecs provider with one worker per region.
+// ListClusters fails for the regions in failing and returns no clusters for
+// the others.
+func newECSRegionTestProvider(t *testing.T, regions []string, failing map[string]bool) *ecsProvider {
+	t.Helper()
+	sess := newPagingTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		for region := range failing {
+			if strings.Contains(r.Header.Get("Authorization"), "/"+region+"/") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"__type":"ClientException","message":"denied"}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"clusterArns":[]}`))
+	})
+	out := &ec2.DescribeRegionsOutput{}
+	for _, region := range regions {
+		out.Regions = append(out.Regions, &ec2.Region{RegionName: aws.String(region)})
+	}
+	return &ecsProvider{session: sess, regions: out}
+}
+
+func TestECSGetResourceEmptyWorkerIsNotFailure(t *testing.T) {
+	ep := newECSRegionTestProvider(t, []string{"us-east-1", "us-west-2"}, map[string]bool{"us-west-2": true})
+	list, err := ep.GetResource(context.Background())
+	require.NoError(t, err, "a worker that succeeds with no resources must not be treated as failed")
+	require.NotNil(t, list)
+	require.Empty(t, list.Items)
+}
+
+func TestECSGetResourceAllWorkersFailed(t *testing.T) {
+	ep := newECSRegionTestProvider(t, []string{"us-east-1", "us-west-2"}, map[string]bool{"us-east-1": true, "us-west-2": true})
+	list, err := ep.GetResource(context.Background())
+	require.Error(t, err)
+	require.Nil(t, list)
 }
