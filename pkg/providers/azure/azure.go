@@ -108,196 +108,98 @@ func (p *Provider) Services() []string {
 	return p.services.Keys()
 }
 
+const azureServiceConcurrency = 2
+
+type azureService struct {
+	name        string
+	description string
+	fetch       func(context.Context) (*schema.Resources, error)
+}
+
+type azureServiceResult struct {
+	resources *schema.Resources
+	err       error
+}
+
 // Resources returns the provider for an resource deployment source.
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	resources := schema.NewResources()
-
-	// Process each subscription
 	for _, subscriptionID := range p.SubscriptionIDs {
-		if p.services.Has("vm") {
-			vmp := &vmProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			vmIPs, err := vmp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing VM public IPs for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(vmIPs)
-			}
-		}
-
-		if p.services.Has("publicip") {
-			publicIPp := &publicIPProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			publicIPs, err := publicIPp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing public IPs for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(publicIPs)
-			}
-		}
-
-		if p.services.Has("trafficmanager") {
-			trafficManagerp := &trafficManagerProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			trafficManager, err := trafficManagerp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing traffic manager for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(trafficManager)
-			}
-		}
-
-		if p.services.Has("cdn") {
-			cdnp := &cdnProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			cdn, err := cdnp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing CDN for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(cdn)
-			}
-		}
-
-		if p.services.Has("dns") {
-			dnsp := &dnsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			dnsRecords, err := dnsp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing DNS records for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(dnsRecords)
-			}
-		}
-
-		if p.services.Has("loadbalancer") {
-			lbp := &loadBalancerProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			loadBalancers, err := lbp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing load balancers for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(loadBalancers)
-			}
-		}
-
-		if p.services.Has("applicationgateway") {
-			agp := &applicationGatewayProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			appGateways, err := agp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing application gateways for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(appGateways)
-			}
-		}
-
-		if p.services.Has("aks") {
-			aksp := &aksProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			aksClusters, err := aksp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing AKS clusters for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(aksClusters)
-			}
-		}
-
-		if p.services.Has("storage") {
-			storagep := &storageProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			storageAccounts, err := storagep.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing storage accounts for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(storageAccounts)
-			}
-		}
-
-		if p.services.Has("containerinstances") {
-			containerInstancesp := &containerInstancesProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			containerInstances, err := containerInstancesp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing container instances for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(containerInstances)
-			}
-		}
-
-		if p.services.Has("appservice") {
-			appServicep := &appServiceProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			appService, err := appServicep.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing App Service for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(appService)
-			}
-		}
-
-		if p.services.Has("functions") {
-			functionsp := &functionsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			functions, err := functionsp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing Functions for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(functions)
-			}
-		}
-
-		if p.services.Has("apimanagement") {
-			apimgmtp := &apiManagementProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			apiManagement, err := apimgmtp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing API Management for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(apiManagement)
-			}
-		}
-
-		if p.services.Has("containerapps") {
-			containerAppsp := &containerAppsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			containerApps, err := containerAppsp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing container apps for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(containerApps)
-			}
-		}
-
-		if p.services.Has("staticwebapps") {
-			staticWebAppsp := &staticWebAppsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			staticWebApps, err := staticWebAppsp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing static web apps for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(staticWebApps)
-			}
-		}
-
-		if p.services.Has("frontdoor") {
-			fdp := &frontDoorProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			frontDoors, err := fdp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing Front Door for subscription %s: %s", subscriptionID, err)
-			} else {
-				resources.Merge(frontDoors)
-			}
-		}
-
-		dbp := &databaseProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-		for _, fetcher := range dbp.fetchers() {
-			if !p.services.Has(fetcher.service) {
-				continue
-			}
-			databases, err := fetcher.fetch(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing %s for subscription %s: %s", fetcher.service, subscriptionID, err)
-			} else {
-				resources.Merge(databases)
-			}
-		}
-
-		if p.services.Has("servicefabric") {
-			sfp := &serviceFabricProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
-			clusters, err := sfp.GetResource(ctx)
-			if err != nil {
-				gologger.Warning().Msgf("Error listing Service Fabric clusters for subscription %s: %s", subscriptionID, err)
-				continue
-			}
-			resources.Merge(clusters)
-		}
+		p.fetchSubscription(ctx, subscriptionID, resources)
 	}
 	return resources, nil
+}
+
+func (p *Provider) fetchSubscription(ctx context.Context, subscriptionID string, resources *schema.Resources) {
+	fetchAzureServices(ctx, subscriptionID, p.servicesForSubscription(subscriptionID), resources)
+}
+
+func (p *Provider) servicesForSubscription(subscriptionID string) []azureService {
+	services := []azureService{
+		{"vm", "VM public IPs", (&vmProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"publicip", "public IPs", (&publicIPProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"trafficmanager", "traffic manager", (&trafficManagerProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"cdn", "CDN", (&cdnProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"dns", "DNS records", (&dnsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"loadbalancer", "load balancers", (&loadBalancerProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"applicationgateway", "application gateways", (&applicationGatewayProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"aks", "AKS clusters", (&aksProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"storage", "storage accounts", (&storageProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"containerinstances", "container instances", (&containerInstancesProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"appservice", "App Service", (&appServiceProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"functions", "Functions", (&functionsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"apimanagement", "API Management", (&apiManagementProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"containerapps", "container apps", (&containerAppsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"staticwebapps", "static web apps", (&staticWebAppsProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+		{"frontdoor", "Front Door", (&frontDoorProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource},
+	}
+	dbp := &databaseProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}
+	for _, fetcher := range dbp.fetchers() {
+		services = append(services, azureService{name: fetcher.service, description: fetcher.service, fetch: fetcher.fetch})
+	}
+	services = append(services, azureService{
+		name:        "servicefabric",
+		description: "Service Fabric clusters",
+		fetch:       (&serviceFabricProvider{Credential: p.Credential, SubscriptionID: subscriptionID, id: p.id, extendedMetadata: p.extendedMetadata}).GetResource,
+	})
+	enabled := make([]azureService, 0, len(services))
+	for _, service := range services {
+		if p.services.Has(service.name) {
+			enabled = append(enabled, service)
+		}
+	}
+	return enabled
+}
+
+func fetchAzureServices(ctx context.Context, subscriptionID string, services []azureService, resources *schema.Resources) {
+	if len(services) == 0 {
+		return
+	}
+
+	results := make([]chan azureServiceResult, len(services))
+	start := func(index int) {
+		result := make(chan azureServiceResult, 1)
+		results[index] = result
+		go func() {
+			fetched, err := services[index].fetch(ctx)
+			result <- azureServiceResult{resources: fetched, err: err}
+		}()
+	}
+
+	for index := 0; index < len(services) && index < azureServiceConcurrency; index++ {
+		start(index)
+	}
+	for index, service := range services {
+		result := <-results[index]
+		if result.err != nil {
+			gologger.Warning().Msgf("Error listing %s for subscription %s: %s", service.description, subscriptionID, result.err)
+		} else {
+			resources.Merge(result.resources)
+		}
+		if next := index + azureServiceConcurrency; next < len(services) {
+			start(next)
+		}
+	}
 }
 
 // Verify checks if the provider is valid using simple API call with Track 2 SDK
