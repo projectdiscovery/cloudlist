@@ -1,10 +1,16 @@
 package aws
 
 import (
+	"context"
 	"testing"
 
+	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
+	orgtypes "github.com/aws/aws-sdk-go-v2/service/organizations/types"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 // TestParseOptionBlockExcludeServices covers exclude_services resolution:
@@ -98,6 +104,87 @@ func TestParseOptionBlock(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.wantAccessKey, opts.AccessKey)
 			require.Equal(t, tt.wantSecretKey, opts.SecretKey)
+		})
+	}
+}
+
+func TestActiveOrgAccounts(t *testing.T) {
+	accounts := []orgtypes.Account{
+		{Id: awsv2.String("111111111111"), Name: awsv2.String("prod"), State: orgtypes.AccountStateActive},
+		{Id: awsv2.String("222222222222"), Name: awsv2.String("old"), State: orgtypes.AccountStateSuspended},
+		{Id: awsv2.String("333333333333"), State: orgtypes.AccountStatePendingClosure},
+		{Id: awsv2.String("444444444444"), State: orgtypes.AccountStateActive},
+		// Status alone no longer marks an account active: AWS retired it.
+		{Id: awsv2.String("555555555555"), Status: orgtypes.AccountStatusActive},
+		{Name: awsv2.String("no id"), State: orgtypes.AccountStateActive},
+	}
+	ids, names := activeOrgAccounts(accounts)
+	require.Equal(t, []string{"111111111111", "444444444444"}, ids)
+	require.Equal(t, map[string]string{"111111111111": "prod"}, names)
+}
+
+func TestVerifyMembersWithoutMemberAccounts(t *testing.T) {
+	for name, options := range map[string]*ProviderOptions{
+		"no member role": {AccountIds: []string{"111111111111"}},
+		"no accounts":    {AssumeRoleName: "pd-read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			members, err := (&Provider{options: options}).VerifyMembers(context.Background())
+			require.NoError(t, err)
+			require.Nil(t, members)
+		})
+	}
+}
+
+type fakeOUs struct {
+	accounts map[string][]string
+	ous      map[string][]string
+}
+
+func (f fakeOUs) ListAccountsForParent(_ context.Context, in *organizations.ListAccountsForParentInput, _ ...func(*organizations.Options)) (*organizations.ListAccountsForParentOutput, error) {
+	out := &organizations.ListAccountsForParentOutput{}
+	for _, id := range f.accounts[*in.ParentId] {
+		out.Accounts = append(out.Accounts, orgtypes.Account{Id: awsv2.String(id), State: orgtypes.AccountStateActive})
+	}
+	return out, nil
+}
+
+func (f fakeOUs) ListOrganizationalUnitsForParent(_ context.Context, in *organizations.ListOrganizationalUnitsForParentInput, _ ...func(*organizations.Options)) (*organizations.ListOrganizationalUnitsForParentOutput, error) {
+	out := &organizations.ListOrganizationalUnitsForParentOutput{}
+	for _, id := range f.ous[*in.ParentId] {
+		out.OrganizationalUnits = append(out.OrganizationalUnits, orgtypes.OrganizationalUnit{Id: awsv2.String(id)})
+	}
+	return out, nil
+}
+
+func TestAccountsUnder(t *testing.T) {
+	client := fakeOUs{
+		accounts: map[string][]string{"ou-prod": {"111"}, "ou-prod-eu": {"222"}, "ou-dev": {"333"}},
+		ous:      map[string][]string{"ou-prod": {"ou-prod-eu"}},
+	}
+	accounts, err := accountsUnder(context.Background(), client, []string{"ou-prod", "ou-prod-eu"})
+	require.NoError(t, err)
+	ids, _ := activeOrgAccounts(accounts)
+	assert.Equal(t, []string{"111", "222"}, ids, "nested OUs are walked once; other OUs are left out")
+}
+
+func TestOrganizationalUnitIdsFromYAML(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want []string
+	}{
+		{name: "one root", yaml: "- provider: aws\n  organizational_unit_ids:\n    - r-ab12\n", want: []string{"r-ab12"}},
+		{name: "two OUs", yaml: "- provider: aws\n  organizational_unit_ids: [ou-ab12-cd34ef56, ou-ab12-gh78ij90]\n", want: []string{"ou-ab12-cd34ef56", "ou-ab12-gh78ij90"}},
+		{name: "comma separated", yaml: "- provider: aws\n  organizational_unit_ids: r-ab12, ou-ab12-cd34ef56\n", want: []string{"r-ab12", "ou-ab12-cd34ef56"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts schema.Options
+			require.NoError(t, yaml.Unmarshal([]byte(tt.yaml), &opts))
+			parsed := &ProviderOptions{}
+			require.NoError(t, parsed.ParseOptionBlock(opts[0]))
+			assert.Equal(t, tt.want, parsed.OrganizationalUnitIds)
 		})
 	}
 }
