@@ -162,7 +162,7 @@ See `docs/GCP_ASSET_API.md` for detailed implementation guide.
 
 ## GitHub Actions CI
 
-- **tests.yml**: Runs `golangci-lint` on Go code changes, then tests builds on Ubuntu, Windows, macOS with Go 1.22.x
+- **tests.yml**: Runs `golangci-lint` on Go code changes, then tests builds on Ubuntu, Windows, macOS with the Go version in go.mod
 - **release.yml**: Creates releases (binaries and Docker images) with GoReleaser
 
 ## Common Gotchas
