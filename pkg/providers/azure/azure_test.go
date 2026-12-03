@@ -119,6 +119,59 @@ func TestAzureServicesBoundedConcurrency(t *testing.T) {
 	}
 }
 
+func TestAzureServicesReuseSlotBeforeEarlierServiceFinishes(t *testing.T) {
+	releaseFirst := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+	}()
+	started := make(chan int, 3)
+	services := []azureService{
+		{name: "first", fetch: func(context.Context) (*schema.Resources, error) {
+			started <- 0
+			<-releaseFirst
+			return azureTestResources("first.example.com", "first"), nil
+		}},
+		{name: "second", fetch: func(context.Context) (*schema.Resources, error) {
+			started <- 1
+			return azureTestResources("second.example.com", "second"), nil
+		}},
+		{name: "third", fetch: func(context.Context) (*schema.Resources, error) {
+			started <- 2
+			return azureTestResources("third.example.com", "third"), nil
+		}},
+	}
+	resources := schema.NewResources()
+	done := make(chan struct{})
+	go func() {
+		fetchAzureServices(context.Background(), "subscription", services, resources)
+		close(done)
+	}()
+	for range azureServiceConcurrency {
+		<-started
+	}
+	select {
+	case index := <-started:
+		if index != 2 {
+			t.Fatalf("next service = %d, want 2", index)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("third service did not start while first was blocked")
+	}
+	close(releaseFirst)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("service fetches did not finish")
+	}
+	if got := []string{resources.Items[0].DNSName, resources.Items[1].DNSName, resources.Items[2].DNSName}; !reflect.DeepEqual(got, []string{"first.example.com", "second.example.com", "third.example.com"}) {
+		t.Fatalf("merged resource order = %v", got)
+	}
+}
+
 func TestAzureServicesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan struct{}, 2)
@@ -215,6 +268,37 @@ func BenchmarkAzureServiceFetch(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func BenchmarkAzureServiceFetchSlowFirst(b *testing.B) {
+	for _, mode := range []string{"serial", "bounded2"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				services := azureSyntheticServices(0, 22, 2400, 0)
+				first := services[0].fetch
+				services[0].fetch = func(ctx context.Context) (*schema.Resources, error) {
+					time.Sleep(100 * time.Millisecond)
+					return first(ctx)
+				}
+				resources := schema.NewResources()
+				if mode == "serial" {
+					for _, service := range services {
+						fetched, err := service.fetch(context.Background())
+						if err != nil {
+							b.Fatal(err)
+						}
+						resources.Merge(fetched)
+					}
+				} else {
+					fetchAzureServices(context.Background(), "subscription", services, resources)
+				}
+				if len(resources.Items) != 22*2400 {
+					b.Fatalf("asset count = %d", len(resources.Items))
+				}
+			}
+		})
 	}
 }
 

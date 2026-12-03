@@ -117,6 +117,7 @@ type azureService struct {
 }
 
 type azureServiceResult struct {
+	index     int
 	resources *schema.Resources
 	err       error
 }
@@ -176,28 +177,43 @@ func fetchAzureServices(ctx context.Context, subscriptionID string, services []a
 		return
 	}
 
-	results := make([]chan azureServiceResult, len(services))
-	start := func(index int) {
-		result := make(chan azureServiceResult, 1)
-		results[index] = result
+	completed := make(chan azureServiceResult, azureServiceConcurrency)
+	nextStart := 0
+	running := 0
+	start := func() {
+		index := nextStart
+		nextStart++
+		running++
 		go func() {
 			fetched, err := services[index].fetch(ctx)
-			result <- azureServiceResult{resources: fetched, err: err}
+			completed <- azureServiceResult{index: index, resources: fetched, err: err}
 		}()
 	}
 
-	for index := 0; index < len(services) && index < azureServiceConcurrency; index++ {
-		start(index)
+	for running < azureServiceConcurrency && nextStart < len(services) && ctx.Err() == nil {
+		start()
 	}
-	for index, service := range services {
-		result := <-results[index]
-		if result.err != nil {
-			gologger.Warning().Msgf("Error listing %s for subscription %s: %s", service.description, subscriptionID, result.err)
-		} else {
-			resources.Merge(result.resources)
+	pending := make([]azureServiceResult, len(services))
+	ready := make([]bool, len(services))
+	nextMerge := 0
+	for running > 0 {
+		result := <-completed
+		running--
+		pending[result.index] = result
+		ready[result.index] = true
+		if nextStart < len(services) && ctx.Err() == nil {
+			start()
 		}
-		if next := index + azureServiceConcurrency; next < len(services) {
-			start(next)
+		for nextMerge < len(services) && ready[nextMerge] {
+			service := services[nextMerge]
+			result := pending[nextMerge]
+			if result.err != nil {
+				gologger.Warning().Msgf("Error listing %s for subscription %s: %s", service.description, subscriptionID, result.err)
+			} else {
+				resources.Merge(result.resources)
+			}
+			pending[nextMerge] = azureServiceResult{}
+			nextMerge++
 		}
 	}
 }
