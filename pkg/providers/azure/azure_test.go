@@ -35,6 +35,50 @@ func TestAzureServiceSelection(t *testing.T) {
 	}
 }
 
+func TestAzureServiceConcurrencyOption(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		value   string
+		want    int
+		wantErr bool
+	}{
+		{name: "default", want: azureServiceConcurrency},
+		{name: "serial", value: "1", want: 1},
+		{name: "higher", value: "4", want: 4},
+		{name: "zero", value: "0", wantErr: true},
+		{name: "negative", value: "-1", wantErr: true},
+		{name: "not an integer", value: "many", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := schema.OptionBlock{}
+			if test.value != "" {
+				options["service_concurrency"] = test.value
+			}
+			got, err := serviceConcurrencyFromOptions(options)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("serviceConcurrencyFromOptions() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if !test.wantErr && got != test.want {
+				t.Fatalf("service concurrency = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAzureNewUsesServiceConcurrency(t *testing.T) {
+	provider, err := New(schema.OptionBlock{
+		useCliAuth:            "true",
+		subscriptionID:        "subscription",
+		serviceConcurrencyKey: "3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.serviceConcurrency != 3 {
+		t.Fatalf("service concurrency = %d, want 3", provider.serviceConcurrency)
+	}
+}
+
 func TestAzureServicesMergeInOriginalOrder(t *testing.T) {
 	secondFinished := make(chan struct{})
 	services := []azureService{
@@ -52,7 +96,7 @@ func TestAzureServicesMergeInOriginalOrder(t *testing.T) {
 	}
 
 	resources := schema.NewResources()
-	fetchAzureServices(context.Background(), "subscription", services, resources)
+	fetchAzureServices(context.Background(), "subscription", services, resources, azureServiceConcurrency)
 	if len(resources.Items) != 2 {
 		t.Fatalf("resource count = %d, want 2", len(resources.Items))
 	}
@@ -78,44 +122,48 @@ func TestAzureServicesContinueAfterError(t *testing.T) {
 	}
 
 	resources := schema.NewResources()
-	fetchAzureServices(context.Background(), "subscription", services, resources)
+	fetchAzureServices(context.Background(), "subscription", services, resources, azureServiceConcurrency)
 	if calls.Load() != 2 || len(resources.Items) != 1 || resources.Items[0].DNSName != "working.example.com" {
 		t.Fatalf("calls = %d, resources = %+v", calls.Load(), resources.Items)
 	}
 }
 
 func TestAzureServicesBoundedConcurrency(t *testing.T) {
-	started := make(chan int, 5)
-	release := make(chan struct{}, 5)
-	services := make([]azureService, 5)
-	for index := range services {
-		index := index
-		services[index] = azureService{name: "test", fetch: func(context.Context) (*schema.Resources, error) {
-			started <- index
-			<-release
-			return schema.NewResources(), nil
-		}}
-	}
-	done := make(chan struct{})
-	go func() {
-		fetchAzureServices(context.Background(), "subscription", services, schema.NewResources())
-		close(done)
-	}()
-	for range azureServiceConcurrency {
-		<-started
-	}
-	select {
-	case index := <-started:
-		t.Fatalf("service %d started before a slot was released", index)
-	default:
-	}
-	for range services {
-		release <- struct{}{}
-	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("service fetches did not finish")
+	for _, limit := range []int{1, azureServiceConcurrency, 3} {
+		t.Run(fmt.Sprintf("limit-%d", limit), func(t *testing.T) {
+			started := make(chan int, 5)
+			release := make(chan struct{}, 5)
+			services := make([]azureService, 5)
+			for index := range services {
+				index := index
+				services[index] = azureService{name: "test", fetch: func(context.Context) (*schema.Resources, error) {
+					started <- index
+					<-release
+					return schema.NewResources(), nil
+				}}
+			}
+			done := make(chan struct{})
+			go func() {
+				fetchAzureServices(context.Background(), "subscription", services, schema.NewResources(), limit)
+				close(done)
+			}()
+			for range limit {
+				<-started
+			}
+			select {
+			case index := <-started:
+				t.Fatalf("service %d started before a slot was released", index)
+			default:
+			}
+			for range services {
+				release <- struct{}{}
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("service fetches did not finish")
+			}
+		})
 	}
 }
 
@@ -147,7 +195,7 @@ func TestAzureServicesReuseSlotBeforeEarlierServiceFinishes(t *testing.T) {
 	resources := schema.NewResources()
 	done := make(chan struct{})
 	go func() {
-		fetchAzureServices(context.Background(), "subscription", services, resources)
+		fetchAzureServices(context.Background(), "subscription", services, resources, azureServiceConcurrency)
 		close(done)
 	}()
 	seen := make(map[int]bool)
@@ -185,7 +233,7 @@ func TestAzureServicesCancellation(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		fetchAzureServices(ctx, "subscription", services, schema.NewResources())
+		fetchAzureServices(ctx, "subscription", services, schema.NewResources(), azureServiceConcurrency)
 		close(done)
 	}()
 	for range azureServiceConcurrency {
@@ -221,7 +269,7 @@ func TestAzureServicesSyntheticAssetParity(t *testing.T) {
 					}
 					serial.Merge(fetched)
 				}
-				fetchAzureServices(context.Background(), "subscription", services, parallel)
+				fetchAzureServices(context.Background(), "subscription", services, parallel, azureServiceConcurrency)
 			}
 			if !reflect.DeepEqual(parallel.Items, serial.Items) {
 				t.Fatalf("parallel assets differ from serial assets: got %d, want %d", len(parallel.Items), len(serial.Items))
@@ -260,7 +308,7 @@ func BenchmarkAzureServiceFetch(b *testing.B) {
 							}
 							continue
 						}
-						fetchAzureServices(context.Background(), "subscription", services, resources)
+						fetchAzureServices(context.Background(), "subscription", services, resources, azureServiceConcurrency)
 					}
 					if got, want := len(resources.Items), size.subscriptions*size.services*size.assets; got != want {
 						b.Fatalf("asset count = %d, want %d", got, want)
@@ -292,7 +340,7 @@ func BenchmarkAzureServiceFetchSlowFirst(b *testing.B) {
 						resources.Merge(fetched)
 					}
 				} else {
-					fetchAzureServices(context.Background(), "subscription", services, resources)
+					fetchAzureServices(context.Background(), "subscription", services, resources, azureServiceConcurrency)
 				}
 				if len(resources.Items) != 22*2400 {
 					b.Fatalf("asset count = %d", len(resources.Items))

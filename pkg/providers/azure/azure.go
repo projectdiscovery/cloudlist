@@ -3,6 +3,7 @@ package azure
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armsubscriptions"
@@ -11,12 +12,13 @@ import (
 )
 
 const (
-	id             = `id`
-	tenantID       = `tenant_id`
-	clientID       = `client_id`
-	clientSecret   = `client_secret`
-	subscriptionID = `subscription_id` // optional
-	useCliAuth     = `use_cli_auth`
+	id                    = `id`
+	tenantID              = `tenant_id`
+	clientID              = `client_id`
+	clientSecret          = `client_secret`
+	subscriptionID        = `subscription_id` // optional
+	useCliAuth            = `use_cli_auth`
+	serviceConcurrencyKey = `service_concurrency`
 
 	providerName = "azure"
 )
@@ -25,16 +27,21 @@ var Services = []string{"vm", "publicip", "trafficmanager", "cdn", "dns", "loadb
 
 // Provider is a data provider for Azure API using Track 2 SDK
 type Provider struct {
-	id               string
-	SubscriptionIDs  []string
-	Credential       azcore.TokenCredential // Track 2: replaced autorest.Authorizer
-	services         schema.ServiceMap
-	extendedMetadata bool
+	id                 string
+	SubscriptionIDs    []string
+	Credential         azcore.TokenCredential // Track 2: replaced autorest.Authorizer
+	services           schema.ServiceMap
+	extendedMetadata   bool
+	serviceConcurrency int
 }
 
 // New creates a new provider client for Azure API using Track 2 SDK
 func New(options schema.OptionBlock) (*Provider, error) {
 	ID, _ := options.GetMetadata(id)
+	serviceConcurrency, err := serviceConcurrencyFromOptions(options)
+	if err != nil {
+		return nil, err
+	}
 
 	// Track 2: Create credential using new authentication layer
 	credential, err := createCredential(options)
@@ -46,9 +53,10 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	services := options.ResolveServices(Services)
 
 	provider := &Provider{
-		Credential: credential, // Track 2: use credential instead of authorizer
-		id:         ID,
-		services:   services,
+		Credential:         credential, // Track 2: use credential instead of authorizer
+		id:                 ID,
+		services:           services,
+		serviceConcurrency: serviceConcurrency,
 	}
 	if extendedMetadata, ok := options.GetMetadata("extended_metadata"); ok {
 		provider.extendedMetadata = extendedMetadata == "true"
@@ -110,6 +118,21 @@ func (p *Provider) Services() []string {
 
 const azureServiceConcurrency = 2
 
+func serviceConcurrencyFromOptions(options schema.OptionBlock) (int, error) {
+	if _, ok := options[serviceConcurrencyKey]; !ok {
+		return azureServiceConcurrency, nil
+	}
+	value, ok := options.GetMetadata(serviceConcurrencyKey)
+	if !ok {
+		return 0, fmt.Errorf("%s must be a positive integer", serviceConcurrencyKey)
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 {
+		return 0, fmt.Errorf("%s must be a positive integer", serviceConcurrencyKey)
+	}
+	return limit, nil
+}
+
 type azureService struct {
 	name        string
 	description string
@@ -132,7 +155,7 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 }
 
 func (p *Provider) fetchSubscription(ctx context.Context, subscriptionID string, resources *schema.Resources) {
-	fetchAzureServices(ctx, subscriptionID, p.servicesForSubscription(subscriptionID), resources)
+	fetchAzureServices(ctx, subscriptionID, p.servicesForSubscription(subscriptionID), resources, p.serviceConcurrency)
 }
 
 func (p *Provider) servicesForSubscription(subscriptionID string) []azureService {
@@ -172,12 +195,13 @@ func (p *Provider) servicesForSubscription(subscriptionID string) []azureService
 	return enabled
 }
 
-func fetchAzureServices(ctx context.Context, subscriptionID string, services []azureService, resources *schema.Resources) {
+func fetchAzureServices(ctx context.Context, subscriptionID string, services []azureService, resources *schema.Resources, serviceConcurrency int) {
 	if len(services) == 0 {
 		return
 	}
 
-	completed := make(chan azureServiceResult, azureServiceConcurrency)
+	limit := min(serviceConcurrency, len(services))
+	completed := make(chan azureServiceResult, limit)
 	nextStart := 0
 	running := 0
 	start := func() {
@@ -190,7 +214,7 @@ func fetchAzureServices(ctx context.Context, subscriptionID string, services []a
 		}()
 	}
 
-	for running < azureServiceConcurrency && nextStart < len(services) && ctx.Err() == nil {
+	for running < limit && nextStart < len(services) && ctx.Err() == nil {
 		start()
 	}
 	pending := make([]azureServiceResult, len(services))
