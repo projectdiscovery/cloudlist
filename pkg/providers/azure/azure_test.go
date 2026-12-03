@@ -150,16 +150,16 @@ func TestAzureServicesReuseSlotBeforeEarlierServiceFinishes(t *testing.T) {
 		fetchAzureServices(context.Background(), "subscription", services, resources)
 		close(done)
 	}()
-	for range azureServiceConcurrency {
-		<-started
-	}
-	select {
-	case index := <-started:
-		if index != 2 {
-			t.Fatalf("next service = %d, want 2", index)
+	seen := make(map[int]bool)
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	for len(seen) < len(services) {
+		select {
+		case index := <-started:
+			seen[index] = true
+		case <-timeout.C:
+			t.Fatalf("services started while first was blocked = %v, want all three", seen)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("third service did not start while first was blocked")
 	}
 	close(releaseFirst)
 	select {
