@@ -188,3 +188,56 @@ func TestOrganizationalUnitIdsFromYAML(t *testing.T) {
 		})
 	}
 }
+
+func TestAccountIdListsFromYAML(t *testing.T) {
+	tests := []struct {
+		name        string
+		yaml        string
+		wantIds     []string
+		wantExclude []string
+	}{
+		{name: "yaml list", yaml: "- provider: aws\n  account_ids:\n    - \"111111111111\"\n    - \"222222222222\"\n", wantIds: []string{"111111111111", "222222222222"}},
+		{name: "comma without spaces", yaml: "- provider: aws\n  account_ids: \"111111111111,222222222222\"\n", wantIds: []string{"111111111111", "222222222222"}},
+		{name: "comma with spaces", yaml: "- provider: aws\n  account_ids: \"111111111111, 222222222222\"\n", wantIds: []string{"111111111111", "222222222222"}},
+		{name: "empty entries and duplicates dropped", yaml: "- provider: aws\n  account_ids: \" 111111111111 ,, 111111111111, \"\n", wantIds: []string{"111111111111"}},
+		{name: "exclude with spaces", yaml: "- provider: aws\n  exclude_account_ids: \"111111111111, 222222222222\"\n", wantExclude: []string{"111111111111", "222222222222"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts schema.Options
+			require.NoError(t, yaml.Unmarshal([]byte(tt.yaml), &opts))
+			parsed := &ProviderOptions{}
+			require.NoError(t, parsed.ParseOptionBlock(opts[0]))
+			assert.Equal(t, tt.wantIds, parsed.AccountIds)
+			assert.Equal(t, tt.wantExclude, parsed.ExcludeAccountIds)
+		})
+	}
+}
+
+func TestCheckAssumeRoleArn(t *testing.T) {
+	const arn = "arn:aws:iam::111122223333:role/reader"
+	tests := []struct {
+		name    string
+		options ProviderOptions
+		wantErr string
+		wantIds []string
+	}{
+		{name: "no arn keeps account_ids", options: ProviderOptions{AssumeRoleName: "reader", AccountIds: []string{"111111111111"}}, wantIds: []string{"111111111111"}},
+		{name: "arn alone", options: ProviderOptions{AssumeRoleArn: arn}},
+		{name: "arn ignores account_ids", options: ProviderOptions{AssumeRoleArn: arn, AccountIds: []string{"111122223333"}}},
+		{name: "arn with assume_role_name", options: ProviderOptions{AssumeRoleArn: arn, AssumeRoleName: "reader"}, wantErr: "assume_role_arn and assume_role_name cannot be used together"},
+		{name: "arn with org_discovery_role_arn", options: ProviderOptions{AssumeRoleArn: arn, OrgDiscoveryRoleArn: arn}, wantErr: "assume_role_arn and org_discovery_role_arn cannot be used together"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := tt.options
+			err := options.checkAssumeRoleArn()
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantIds, options.AccountIds)
+		})
+	}
+}

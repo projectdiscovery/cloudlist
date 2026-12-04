@@ -89,11 +89,7 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 		p.OrgDiscoveryRoleArn = orgRoleArn
 	}
 	if ous, ok := block.GetMetadata(organizationalUnitIds); ok {
-		for _, id := range sliceutil.Dedupe(strings.Split(ous, ",")) {
-			if id = strings.TrimSpace(id); id != "" {
-				p.OrganizationalUnitIds = append(p.OrganizationalUnitIds, id)
-			}
-		}
+		p.OrganizationalUnitIds = splitList(ous)
 	}
 
 	p.Services = block.ResolveServices(Services)
@@ -103,12 +99,45 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 	}
 
 	if accountIds, ok := block.GetMetadata(accountIds); ok {
-		p.AccountIds = sliceutil.Dedupe(strings.Split(accountIds, ","))
+		p.AccountIds = splitList(accountIds)
 	}
 	if eids, ok := block.GetMetadata(excludeAccountIds); ok {
-		p.ExcludeAccountIds = sliceutil.Dedupe(strings.Split(eids, ","))
+		p.ExcludeAccountIds = splitList(eids)
 	}
 	return nil
+}
+
+// checkAssumeRoleArn refuses the fields that need the raw credentials session,
+// which assume_role_arn replaces entirely. Stored configs combine
+// assume_role_arn with account_ids and cloudlist used to ignore account_ids
+// there, so it is dropped with a warning instead of refused.
+func (p *ProviderOptions) checkAssumeRoleArn() error {
+	if p.AssumeRoleArn == "" {
+		return nil
+	}
+	if p.AssumeRoleName != "" {
+		return errors.New("assume_role_arn and assume_role_name cannot be used together")
+	}
+	if p.OrgDiscoveryRoleArn != "" {
+		return errors.New("assume_role_arn and org_discovery_role_arn cannot be used together")
+	}
+	if len(p.AccountIds) > 0 {
+		gologger.Warning().Msg("[aws] account_ids is ignored with assume_role_arn")
+		p.AccountIds = nil
+	}
+	return nil
+}
+
+// splitList splits a comma separated option into its trimmed, non-empty,
+// unique entries, so "a, b" yields "b" and not " b".
+func splitList(value string) []string {
+	var out []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return sliceutil.Dedupe(out)
 }
 
 // Provider is a data provider for aws API
@@ -141,18 +170,8 @@ func New(block schema.OptionBlock) (*Provider, error) {
 		return nil, err
 	}
 
-	// assume_role_arn replaces the session entirely, so it cannot be combined
-	// with multi-account fields that require the raw credentials session
-	if options.AssumeRoleArn != "" {
-		if options.AssumeRoleName != "" {
-			return nil, errors.New("assume_role_arn and assume_role_name cannot be used together")
-		}
-		if options.OrgDiscoveryRoleArn != "" {
-			return nil, errors.New("assume_role_arn and org_discovery_role_arn cannot be used together")
-		}
-		if len(options.AccountIds) > 0 {
-			return nil, errors.New("assume_role_arn and account_ids cannot be used together")
-		}
+	if err := options.checkAssumeRoleArn(); err != nil {
+		return nil, err
 	}
 
 	provider := &Provider{options: options}
