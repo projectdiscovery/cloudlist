@@ -3,8 +3,10 @@ package terraform
 import (
 	"context"
 	"io"
+	"net/netip"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
@@ -42,31 +44,64 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	return resources, nil
 }
 
-var ip4Regex = regexp.MustCompile(`(?:[0-9]{1,3})\.(?:[0-9]{1,3})\.(?:[0-9]{1,3})\.(?:[0-9]{1,3})`)
-var ip6Regex = regexp.MustCompile(`(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))`)
+// ipv4Candidate and ipv6Candidate match every run of characters that can
+// make up an address. A run is reported only when it is not part of a longer
+// word and the whole run parses as an address, so a match is never cut out of
+// a longer token such as an ARN (arn:aws:iam::123456789012:root,
+// arn:aws:iam::aws:policy/ReadOnlyAccess), an OID (1.3.6.1.4.1) or a longer
+// IPv6 address.
+var (
+	ipv4Candidate = regexp.MustCompile(`[0-9.]+`)
+	ipv6Candidate = regexp.MustCompile(`[0-9A-Fa-f:.]+`)
+)
 
 func (d *instanceProvider) extractIPsFromText(text string) *schema.Resources {
 	resources := schema.NewResources()
 
-	matches := ip4Regex.FindAllStringSubmatch(text, -1)
-	for _, match := range matches {
+	for _, candidate := range addressCandidates(ipv4Candidate, text) {
+		candidate = strings.Trim(candidate, ".")
+		if addr, err := netip.ParseAddr(candidate); err != nil || !addr.Is4() {
+			continue
+		}
 		resources.Append(&schema.Resource{
 			Provider:   providerName,
 			ID:         d.id,
-			PublicIPv4: match[0],
+			PublicIPv4: candidate,
 			Service:    d.name(),
 		})
 	}
 
-	matches = ip6Regex.FindAllStringSubmatch(text, -1)
-	for _, match := range matches {
+	for _, candidate := range addressCandidates(ipv6Candidate, text) {
+		if !strings.Contains(candidate, ":") {
+			continue
+		}
+		if addr, err := netip.ParseAddr(candidate); err != nil || !addr.Is6() {
+			continue
+		}
 		resources.Append(&schema.Resource{
 			Provider:   providerName,
 			ID:         d.id,
-			PublicIPv6: match[0],
+			PublicIPv6: candidate,
 			Service:    d.name(),
 		})
 	}
 
 	return resources
+}
+
+// addressCandidates returns the runs of pattern in text that are not part of
+// a longer word, such as "::a" in "iam::aws".
+func addressCandidates(pattern *regexp.Regexp, text string) []string {
+	var candidates []string
+	for _, loc := range pattern.FindAllStringIndex(text, -1) {
+		if (loc[0] > 0 && isWordByte(text[loc[0]-1])) || (loc[1] < len(text) && isWordByte(text[loc[1]])) {
+			continue
+		}
+		candidates = append(candidates, text[loc[0]:loc[1]])
+	}
+	return candidates
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
