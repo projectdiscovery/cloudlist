@@ -50,6 +50,31 @@ func TestExtractIPsFromText(t *testing.T) {
 				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv6: "2600:1f18::10"},
 			},
 		},
+		{
+			name: "ipv6 address followed by trailing period",
+			text: `{"note": "Connect to 2600:1f18::1."}`,
+			want: []schema.Resource{
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv6: "2600:1f18::1"},
+			},
+		},
+		{
+			name: "plain text fallback for non-json input",
+			text: `Connect to 2600:1f18::1. and 54.12.34.56.`,
+			want: []schema.Resource{
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv4: "54.12.34.56"},
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv6: "2600:1f18::1"},
+			},
+		},
+		{
+			name: "addresses after json string escapes",
+			text: `{"v4_nl": "\n54.12.34.56", "v4_tab": "\t52.1.2.3", "v6_nl": "\n2600:1f18::1", "v6_bs": "\b2600:1f18::2", "literal_word": "\\n54.12.34.99"}`,
+			want: []schema.Resource{
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv4: "54.12.34.56"},
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv4: "52.1.2.3"},
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv6: "2600:1f18::1"},
+				{Public: true, Provider: providerName, Service: "instance", ID: "tf", PublicIPv6: "2600:1f18::2"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

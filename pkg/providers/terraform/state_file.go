@@ -2,6 +2,7 @@ package terraform
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/netip"
 	"os"
@@ -57,8 +58,9 @@ var (
 
 func (d *instanceProvider) extractIPsFromText(text string) *schema.Resources {
 	resources := schema.NewResources()
+	searchable := decodeJSONStrings(text)
 
-	for _, candidate := range addressCandidates(ipv4Candidate, text) {
+	for _, candidate := range addressCandidates(ipv4Candidate, searchable) {
 		candidate = strings.Trim(candidate, ".")
 		if addr, err := netip.ParseAddr(candidate); err != nil || !addr.Is4() {
 			continue
@@ -71,7 +73,8 @@ func (d *instanceProvider) extractIPsFromText(text string) *schema.Resources {
 		})
 	}
 
-	for _, candidate := range addressCandidates(ipv6Candidate, text) {
+	for _, candidate := range addressCandidates(ipv6Candidate, searchable) {
+		candidate = strings.Trim(candidate, ".")
 		if !strings.Contains(candidate, ":") {
 			continue
 		}
@@ -87,6 +90,30 @@ func (d *instanceProvider) extractIPsFromText(text string) *schema.Resources {
 	}
 
 	return resources
+}
+
+// decodeJSONStrings decodes JSON string tokens so escape sequences such as
+// "\n54.12.34.56" or "\t2600:1f18::1" are checked on their decoded text rather
+// than treating the escape letter as an adjacent word character. Non-JSON
+// input is returned unchanged.
+func decodeJSONStrings(text string) string {
+	dec := json.NewDecoder(strings.NewReader(text))
+	var b strings.Builder
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return b.String()
+		}
+		if err != nil {
+			return text
+		}
+		if s, ok := tok.(string); ok {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(s)
+		}
+	}
 }
 
 // addressCandidates returns the runs of pattern in text that are not part of
