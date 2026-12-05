@@ -85,7 +85,7 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 	if urlListStr, ok := block.GetMetadata(urls); ok {
 		for _, urlStr := range sliceutil.Dedupe(strings.Split(urlListStr, ",")) {
 			if parsedUrl, err := url.Parse(urlStr); err != nil || !np.Validate(parsedUrl.Hostname()) {
-				gologger.Warning().Msgf("Invalid URL: %s\n", urlStr)
+				gologger.Warning().Msgf("Invalid URL: %s\n", redactURL(urlStr))
 				continue
 			}
 			p.URLs = append(p.URLs, urlStr)

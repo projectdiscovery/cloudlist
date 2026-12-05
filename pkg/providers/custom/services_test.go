@@ -70,3 +70,9 @@ func TestGetResourceReadsLinesLongerThan64KB(t *testing.T) {
 	defer srv.Close()
 	require.ElementsMatch(t, []string{"first.example.com", "last.example.com"}, dnsNames(t, newTestProvider(srv.URL)))
 }
+
+func TestRedactURLHidesSecrets(t *testing.T) {
+	got := redactURL("https://user:pass@example.com/path/tok?key=secret")
+	require.Equal(t, "https://example.com", got)
+	require.Equal(t, "<invalid url>", redactURL("%%bad"))
+}

@@ -3,6 +3,7 @@ package custom
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -35,7 +36,7 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 	for _, urlStr := range d.urlList {
 		subdomains, err := d.fetchSubdomains(ctx, urlStr)
 		if err != nil {
-			gologger.Warning().Msgf("Could not read custom provider url %s: %s\n", urlStr, err)
+			gologger.Warning().Msgf("Could not read custom provider url %s: %s\n", redactURL(urlStr), redactErr(err))
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -73,7 +74,7 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			gologger.Error().Msgf("Could not close response body of %s: %s\n", urlStr, err)
+			gologger.Error().Msgf("Could not close response body of %s: %s\n", redactURL(urlStr), redactErr(err))
 		}
 	}()
 
@@ -103,4 +104,23 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		return nil, err
 	}
 	return subdomainSet, nil
+}
+
+// redactURL keeps only the scheme and host of a configured URL, because the
+// path, query and credentials of a custom provider URL commonly carry tokens.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<invalid url>"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// redactErr drops the request URL that net/http embeds in transport errors.
+func redactErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }

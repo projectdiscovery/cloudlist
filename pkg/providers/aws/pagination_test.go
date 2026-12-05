@@ -173,3 +173,23 @@ func TestGetRestAPIsFollowsPosition(t *testing.T) {
 	assert.Equal(t, "api-two", aws.StringValue(apis[1].Id))
 	assert.Equal(t, []string{"", "page2"}, positions)
 }
+
+func TestGetRestAPIsKeepsEarlierPagesOnError(t *testing.T) {
+	sess := newPagingTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("position") == "page2" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"message":"boom"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"position":"page2","item":[{"id":"api-one","name":"one"}]}`))
+	})
+
+	apis, err := getRestAPIs(apigateway.New(sess))
+	require.Error(t, err)
+	require.Len(t, apis, 1, "APIs read before the failing page must be kept")
+
+	res, err := (&lambdaAndapiGatewayProvider{}).listAPIGateways("us-east-1", apigateway.New(sess))
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Items)
+}

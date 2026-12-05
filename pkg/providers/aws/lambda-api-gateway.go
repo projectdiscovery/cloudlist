@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/lambda"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 )
 
 // lambdaAndapiGatewayProvider is a provider for AWS Lambda and API Gateway resources
@@ -88,10 +89,9 @@ func getRestAPIs(apiGatewayClient *apigateway.APIGateway) ([]*apigateway.RestApi
 		apis = append(apis, page.Items...)
 		return true
 	})
-	if err != nil {
-		return nil, err
-	}
-	return apis, nil
+	// A failure on a later page still returns the APIs read so far, so the
+	// callers can keep them and report the error.
+	return apis, err
 }
 
 // listAPIGateways lists all API Gateway resources
@@ -100,7 +100,10 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGateways(regionName string, apiGat
 
 	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not list APIs")
+		if len(apis) == 0 {
+			return nil, errors.Wrap(err, "could not list APIs")
+		}
+		gologger.Warning().Msgf("Could not list all APIs in %s, continuing with the %d already listed: %s\n", regionName, len(apis), err)
 	}
 
 	for _, api := range apis {
@@ -131,7 +134,10 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGatewayLambdaIntegrations(regionNa
 
 	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not list APIs")
+		if len(apis) == 0 {
+			return nil, errors.Wrap(err, "could not list APIs")
+		}
+		gologger.Warning().Msgf("Could not list all APIs in %s, continuing with the %d already listed: %s\n", regionName, len(apis), err)
 	}
 
 	// List Lambda functions and create a mapping
