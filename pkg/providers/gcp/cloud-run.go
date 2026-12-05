@@ -62,23 +62,38 @@ type cloudRunService struct {
 func (d *cloudRunProvider) getServices() ([]cloudRunService, error) {
 	var services []cloudRunService
 	for _, project := range d.projects {
-		locationsService := d.run.Projects.Locations.List(fmt.Sprintf("projects/%s", project))
-		locationsResponse, err := locationsService.Do()
+		var locations []*run.Location
+		err := d.run.Projects.Locations.List(fmt.Sprintf("projects/%s", project)).Pages(context.Background(), func(resp *run.ListLocationsResponse) error {
+			locations = append(locations, resp.Locations...)
+			return nil
+		})
 		if err != nil {
+			// Keep the locations fetched before the failure.
 			gologger.Warning().Msgf("could not list cloud run locations for project %s: %s", project, err)
-			continue
 		}
 
-		for _, location := range locationsResponse.Locations {
+		for _, location := range locations {
 			// build the parent explicitly because the location.Name is not returned with the projects/ prefix in Knative API
 			parent := fmt.Sprintf("projects/%s/locations/%s", project, location.LocationId)
-			servicesResponse, err := d.run.Projects.Locations.Services.List(parent).Do()
-			if err != nil {
-				gologger.Warning().Msgf("could not list cloud run services for %s: %s", parent, err)
-				continue
-			}
-			for _, service := range servicesResponse.Items {
-				services = append(services, cloudRunService{service: service, parent: parent})
+			// The Knative list API pages with a continue token instead of a page token.
+			token := ""
+			for {
+				call := d.run.Projects.Locations.Services.List(parent)
+				if token != "" {
+					call = call.Continue(token)
+				}
+				servicesResponse, err := call.Do()
+				if err != nil {
+					gologger.Warning().Msgf("could not list cloud run services for %s: %s", parent, err)
+					break
+				}
+				for _, service := range servicesResponse.Items {
+					services = append(services, cloudRunService{service: service, parent: parent})
+				}
+				if servicesResponse.Metadata == nil || servicesResponse.Metadata.Continue == "" || servicesResponse.Metadata.Continue == token {
+					break
+				}
+				token = servicesResponse.Metadata.Continue
 			}
 		}
 	}
