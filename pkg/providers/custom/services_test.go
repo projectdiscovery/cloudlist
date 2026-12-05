@@ -76,3 +76,14 @@ func TestRedactURLHidesSecrets(t *testing.T) {
 	require.Equal(t, "https://example.com", got)
 	require.Equal(t, "<invalid url>", redactURL("%%bad"))
 }
+
+func TestGetResourceErrorDoesNotLeakURLQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	addr := ts.URL
+	ts.Close() // connection refused
+	p := newTestProvider(addr + "/list?token=supersecret")
+	_, err := p.GetResource(context.Background())
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "supersecret")
+	require.NotContains(t, err.Error(), "token=")
+}

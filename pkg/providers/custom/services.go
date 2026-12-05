@@ -53,7 +53,7 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 		}
 	}
 	if succeeded == 0 && firstErr != nil {
-		return nil, firstErr
+		return nil, redactErr(firstErr)
 	}
 	return list, nil
 }
