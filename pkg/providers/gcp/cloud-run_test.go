@@ -70,3 +70,61 @@ func TestCloudRunPublicServiceDetection(t *testing.T) {
 	require.True(t, resources.Items[0].Public,
 		"service granting run.invoker to allUsers must be reported as public")
 }
+
+// TestCloudRunListsEveryPage verifies that locations and services that span
+// several pages are all returned. Locations page with pageToken and the
+// Knative services list pages with a continue token.
+func TestCloudRunListsEveryPage(t *testing.T) {
+	svc := func(name string) map[string]interface{} {
+		return map[string]interface{}{
+			"metadata": map[string]interface{}{"name": name, "namespace": "p"},
+			"status":   map[string]interface{}{"url": "https://" + name + ".a.run.app"},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/v1/projects/p/locations":
+			if q.Get("pageToken") == "" {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"locations":     []map[string]interface{}{{"locationId": "l1"}},
+					"nextPageToken": "t2",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"locations": []map[string]interface{}{{"locationId": "l2"}},
+			})
+		case "/v1/projects/p/locations/l1/services":
+			if q.Get("continue") == "" {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"items":    []map[string]interface{}{svc("a")},
+					"metadata": map[string]interface{}{"continue": "c2"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"items": []map[string]interface{}{svc("b")},
+			})
+		case "/v1/projects/p/locations/l2/services":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"items": []map[string]interface{}{svc("c")},
+			})
+		default:
+			http.Error(w, `{"error":{"code":404,"message":"not found"}}`, http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	runService, err := run.NewService(context.Background(),
+		option.WithoutAuthentication(),
+		option.WithEndpoint(server.URL+"/"),
+	)
+	require.NoError(t, err)
+
+	provider := &cloudRunProvider{id: "test", run: runService, projects: []string{"p"}}
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	require.Len(t, resources.Items, 3)
+}

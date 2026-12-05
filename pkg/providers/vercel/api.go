@@ -97,6 +97,9 @@ func (c *vercelClient) request(method string, path string, body interface{}) (*h
 		return nil, errors.Wrap(err, "unable to perform request")
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		// the error paths below return no response, so the body must be
+		// closed here or every failed call leaks its connection
+		defer func() { _ = res.Body.Close() }()
 		var responseBody map[string]interface{}
 		err = json.NewDecoder(res.Body).Decode(&responseBody)
 		if err != nil {

@@ -3,6 +3,8 @@ package custom
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,47 +25,25 @@ type serviceProvider struct {
 var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+)([a-z0-9-]+\.[a-z]{2,})(\.[a-z]{2,})?\b`)
 
 // GetResource returns all the resources in the store for a provider.
+// A URL that cannot be fetched is reported and skipped, so one dead endpoint
+// no longer discards the subdomains of the others. An error is returned only
+// when none of the URLs could be read.
 func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
 
+	var firstErr error
+	succeeded := 0
 	for _, urlStr := range d.urlList {
-		req, err := retryablehttp.NewRequest("GET", urlStr, nil)
+		subdomains, err := d.fetchSubdomains(ctx, urlStr)
 		if err != nil {
+			gologger.Warning().Msgf("Could not read custom provider url %s: %s\n", redactURL(urlStr), redactErr(err))
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-
-		for k, v := range d.headerList {
-			req.Header.Set(k, v)
-		}
-
-		response, err := d.client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if err := response.Body.Close(); err != nil {
-				gologger.Error().Msgf("Could not close provider config file: %s\n", err)
-			}
-		}()
-
-		if response.StatusCode != http.StatusOK {
-			continue
-		}
-
-		subdomainSet := make(map[string]struct{})
-		scanner := bufio.NewScanner(response.Body)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			line, _ = url.QueryUnescape(line)
-			for _, subdomain := range re.FindAllString(line, -1) {
-				subdomainSet[strings.ToLower(subdomain)] = struct{}{}
-			}
-		}
-
-		for subdomain := range subdomainSet {
+		succeeded++
+		for subdomain := range subdomains {
 			list.Append(&schema.Resource{
 				Provider: providerName,
 				ID:       d.id,
@@ -72,5 +52,75 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 			})
 		}
 	}
+	if succeeded == 0 && firstErr != nil {
+		return nil, redactErr(firstErr)
+	}
 	return list, nil
+}
+
+// fetchSubdomains downloads one URL and extracts the subdomains in its lines.
+func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (map[string]struct{}, error) {
+	req, err := retryablehttp.NewRequestWithContext(ctx, "GET", urlStr, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range d.headerList {
+		req.Header.Set(k, v)
+	}
+
+	response, err := d.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			gologger.Error().Msgf("Could not close response body of %s: %s\n", redactURL(urlStr), redactErr(err))
+		}
+	}()
+
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %s", response.Status)
+	}
+
+	subdomainSet := make(map[string]struct{})
+	scanner := bufio.NewScanner(response.Body)
+	// the default 64KB token limit ends the scan silently on a long line
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		// QueryUnescape returns an empty string on an invalid escape, which
+		// used to drop the whole line; keep the raw line in that case
+		if unescaped, err := url.QueryUnescape(line); err == nil {
+			line = unescaped
+		}
+		for _, subdomain := range re.FindAllString(line, -1) {
+			subdomainSet[strings.ToLower(subdomain)] = struct{}{}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return subdomainSet, nil
+}
+
+// redactURL keeps only the scheme and host of a configured URL, because the
+// path, query and credentials of a custom provider URL commonly carry tokens.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<invalid url>"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// redactErr drops the request URL that net/http embeds in transport errors.
+func redactErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }

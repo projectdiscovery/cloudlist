@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 	"google.golang.org/api/storage/v1"
 )
 
@@ -53,10 +54,13 @@ func (d *cloudStorageProvider) getBuckets() ([]*storage.Bucket, error) {
 	var buckets []*storage.Bucket
 	for _, project := range d.projects {
 		bucketsService := d.storage.Buckets.List(project)
-		_ = bucketsService.Pages(context.Background(), func(bal *storage.Buckets) error {
+		err := bucketsService.Pages(context.Background(), func(bal *storage.Buckets) error {
 			buckets = append(buckets, bal.Items...)
 			return nil
 		})
+		if err != nil {
+			gologger.Warning().Msgf("could not list all buckets for project %s: %s", project, err)
+		}
 	}
 	return buckets, nil
 }
