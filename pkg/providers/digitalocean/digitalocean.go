@@ -2,6 +2,7 @@ package digitalocean
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/digitalocean/godo"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
@@ -60,6 +61,64 @@ func (p *Provider) Services() []string {
 }
 
 const apiKey = "digitalocean_token"
+
+// Verify reads what discovery needs. Droplets and apps fail discovery when
+// they cannot be listed, so each selected one must be readable. The newer
+// services only warn during discovery, so when only they are selected one
+// readable service is enough; otherwise a token that reads none of them would
+// look valid.
+func (p *Provider) Verify(ctx context.Context) error {
+	page := &godo.ListOptions{PerPage: 1}
+	required := []struct {
+		enabled bool
+		read    func() error
+	}{
+		{p.services.Has("droplet") || p.services.Has("instance"), func() error { _, _, err := p.client.Droplets.List(ctx, page); return err }},
+		{p.services.Has("app"), func() error { _, _, err := p.client.Apps.List(ctx, page); return err }},
+	}
+	checked := false
+	for _, probe := range required {
+		if !probe.enabled {
+			continue
+		}
+		if err := probe.read(); err != nil {
+			return fmt.Errorf("failed to verify DigitalOcean token: %w", err)
+		}
+		checked = true
+	}
+	if checked {
+		return nil
+	}
+
+	bestEffort := []struct {
+		enabled bool
+		read    func() error
+	}{
+		{p.services.Has("reservedip"), func() error { _, _, err := p.client.ReservedIPs.List(ctx, page); return err }},
+		{p.services.Has("loadbalancer"), func() error { _, _, err := p.client.LoadBalancers.List(ctx, page); return err }},
+		{p.services.Has("kubernetes"), func() error { _, _, err := p.client.Kubernetes.List(ctx, page); return err }},
+	}
+	var firstErr error
+	for _, probe := range bestEffort {
+		if !probe.enabled {
+			continue
+		}
+		err := probe.read()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return fmt.Errorf("failed to verify DigitalOcean token: %w", firstErr)
+	}
+	return fmt.Errorf("failed to verify DigitalOcean token: no services selected")
+}
 
 // Resources returns the provider for an resource deployment source.
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {

@@ -35,6 +35,27 @@ type VerifiableProvider interface {
 	Verify(ctx context.Context) error
 }
 
+// MemberVerifier is a Provider that spans several members (AWS accounts in an
+// organization, GCP projects) and can report access to each one.
+type MemberVerifier interface {
+	Provider
+	// VerifyMembers checks that each member can be read, with the same rule
+	// the provider's Verify uses for the connection. It returns no members
+	// when the provider has none, and an error only when no member could be
+	// checked at all.
+	VerifyMembers(ctx context.Context) ([]MemberAccess, error)
+}
+
+// MemberAccess is the result of checking one member.
+type MemberAccess struct {
+	// ID is the member's ID: an AWS account ID or a GCP project ID.
+	ID string
+	// Name is the member's display name, when the provider knows it.
+	Name string
+	// Err is why the member could not be read; nil when it could.
+	Err error
+}
+
 // Resources is a container of multiple resource returned from providers
 type Resources struct {
 	Items        []*Resource
@@ -286,7 +307,7 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	// Convert raw map to OptionBlock and handle special cases
 	for key, value := range rawMap {
 		switch key {
-		case "account_ids", "exclude_account_ids", "urls", "services", "exclude_services", "project_ids", "exclude_project_ids":
+		case "account_ids", "exclude_account_ids", "organizational_unit_ids", "urls", "services", "exclude_services", "project_ids", "exclude_project_ids":
 			if value == nil {
 				continue
 			}
