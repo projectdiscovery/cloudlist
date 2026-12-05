@@ -80,16 +80,30 @@ func (ap *lambdaAndapiGatewayProvider) GetResource(ctx context.Context) (*schema
 	return list, nil
 }
 
+// getRestAPIs returns every REST API of the region. GetRestApis returns at most
+// 500 items per call, and only the first page used to be read.
+func getRestAPIs(apiGatewayClient *apigateway.APIGateway) ([]*apigateway.RestApi, error) {
+	var apis []*apigateway.RestApi
+	err := apiGatewayClient.GetRestApisPages(&apigateway.GetRestApisInput{Limit: aws.Int64(500)}, func(page *apigateway.GetRestApisOutput, _ bool) bool {
+		apis = append(apis, page.Items...)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return apis, nil
+}
+
 // listAPIGateways lists all API Gateway resources
 func (ap *lambdaAndapiGatewayProvider) listAPIGateways(regionName string, apiGatewayClient *apigateway.APIGateway) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	apis, err := apiGatewayClient.GetRestApis(&apigateway.GetRestApisInput{Limit: aws.Int64(500)})
+	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not list APIs")
 	}
 
-	for _, api := range apis.Items {
+	for _, api := range apis {
 		apiBaseURL := fmt.Sprintf("https://%s.execute-api.%s.amazonaws.com", *api.Id, regionName)
 
 		// Extract metadata for this API Gateway
@@ -115,7 +129,7 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGateways(regionName string, apiGat
 func (ap *lambdaAndapiGatewayProvider) listAPIGatewayLambdaIntegrations(regionName string, apiGatewayClient *apigateway.APIGateway, lambdaClient *lambda.Lambda) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	apis, err := apiGatewayClient.GetRestApis(&apigateway.GetRestApisInput{Limit: aws.Int64(500)})
+	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not list APIs")
 	}
@@ -133,7 +147,7 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGatewayLambdaIntegrations(regionNa
 	}
 
 	// Iterate over each API Gateway to find Lambda integrations
-	for _, api := range apis.Items {
+	for _, api := range apis {
 		apiBaseURL := fmt.Sprintf("https://%s.execute-api.%s.amazonaws.com", *api.Id, regionName)
 
 		// Get resources for the API

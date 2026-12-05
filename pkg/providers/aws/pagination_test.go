@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/apigateway"
 	"github.com/aws/aws-sdk-go/service/ec2"
 	"github.com/aws/aws-sdk-go/service/ecs"
 	"github.com/aws/aws-sdk-go/service/elbv2"
@@ -151,4 +152,24 @@ func TestECSGetResourceAllWorkersFailed(t *testing.T) {
 	list, err := ep.GetResource(context.Background())
 	require.Error(t, err)
 	require.Nil(t, list)
+}
+
+func TestGetRestAPIsFollowsPosition(t *testing.T) {
+	var positions []string
+	sess := newPagingTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+		positions = append(positions, r.URL.Query().Get("position"))
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("position") == "page2" {
+			_, _ = w.Write([]byte(`{"item":[{"id":"api-two","name":"two"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"position":"page2","item":[{"id":"api-one","name":"one"}]}`))
+	})
+
+	apis, err := getRestAPIs(apigateway.New(sess))
+	require.NoError(t, err)
+	require.Len(t, apis, 2, "APIs on the second page must be listed")
+	assert.Equal(t, "api-one", aws.StringValue(apis[0].Id))
+	assert.Equal(t, "api-two", aws.StringValue(apis[1].Id))
+	assert.Equal(t, []string{"", "page2"}, positions)
 }
