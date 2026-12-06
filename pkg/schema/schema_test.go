@@ -235,3 +235,16 @@ func TestOptionBlockKeepsOctalLookingAccountIDs(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "012345670124,123456789012", value)
 }
+
+func TestGetMetadataLiteralValues(t *testing.T) {
+	t.Setenv("CLOUDLIST_LITERAL_TEST", "from-env")
+	block := OptionBlock{"token": "$CLOUDLIST_LITERAL_TEST"}
+	value, ok := block.GetMetadata("token")
+	require.True(t, ok)
+	require.Equal(t, "from-env", value)
+
+	block[LiteralValues] = "true"
+	value, ok = block.GetMetadata("token")
+	require.True(t, ok)
+	require.Equal(t, "$CLOUDLIST_LITERAL_TEST", value)
+}

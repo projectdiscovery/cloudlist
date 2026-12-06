@@ -384,6 +384,11 @@ func optionListItem(key string, v interface{}, text string) (string, error) {
 	return "", fmt.Errorf("unsupported type %T in %s", v, key)
 }
 
+// LiteralValues is an option block key. When it is "true", GetMetadata returns
+// every value as written and never reads a $NAME value from the environment.
+// A service that runs option blocks written by other people sets it.
+const LiteralValues = "literal_values"
+
 // GetMetadata returns the value for a key if it exists.
 func (o OptionBlock) GetMetadata(key string) (string, bool) {
 	data, ok := o[key]
@@ -391,7 +396,7 @@ func (o OptionBlock) GetMetadata(key string) (string, bool) {
 		return "", false
 	}
 	// if data starts with $, treat it as an env var
-	if data[0] == '$' {
+	if data[0] == '$' && o[LiteralValues] != "true" {
 		envData := os.Getenv(data[1:])
 		if envData != "" {
 			return envData, true
