@@ -147,7 +147,11 @@ func splitList(value string) []string {
 
 // Provider is a data provider for aws API
 type Provider struct {
-	options           *ProviderOptions
+	options *ProviderOptions
+	// orgTransport is the round tripper of the organizations client; nil
+	// means http.DefaultTransport. Tests inject a fake without touching the
+	// global default.
+	orgTransport      http.RoundTripper
 	accountNamesMu    sync.Mutex
 	accountNames      map[string]string
 	ec2Client         *ec2.EC2
@@ -421,7 +425,7 @@ func (p *Provider) discoverOrgAccounts(ctx context.Context, sess *session.Sessio
 	// 9 September 2026; State replaces it and needs the v2 client.
 	orgClient := organizations.New(organizations.Options{
 		Region:     aws.StringValue(config.Region),
-		HTTPClient: &http.Client{Timeout: requestTimeout},
+		HTTPClient: &http.Client{Timeout: requestTimeout, Transport: p.orgTransport},
 		Credentials: awsv2.NewCredentialsCache(credentialsv2.NewStaticCredentialsProvider(
 			*assumeOut.Credentials.AccessKeyId,
 			*assumeOut.Credentials.SecretAccessKey,

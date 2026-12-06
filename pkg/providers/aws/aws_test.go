@@ -653,8 +653,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 // orgServer plays STS and AWS Organizations for discoverOrgAccounts. The
 // organizations client has no endpoint option, so the test sends any request
-// for an organizations host to the server through http.DefaultTransport and
-// refuses every other host.
+// for an organizations host to the server through the provider's orgTransport
+// and refuses every other host.
 type orgServer struct {
 	// accounts, accountsByParent and ous answer by NextToken: the entry for
 	// the requested token holds the page and the token of the next one.
@@ -720,10 +720,9 @@ func newOrgProvider(t *testing.T, org *orgServer, options *ProviderOptions) (*Pr
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
 
-	real := http.DefaultTransport
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	orgTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == target.Host {
-			return real.RoundTrip(r)
+			return http.DefaultTransport.RoundTrip(r)
 		}
 		if !strings.HasPrefix(r.URL.Host, "organizations.") {
 			return nil, fmt.Errorf("unexpected request to %s", r.URL.Host)
@@ -732,9 +731,8 @@ func newOrgProvider(t *testing.T, org *orgServer, options *ProviderOptions) (*Pr
 		redirected.URL.Scheme = target.Scheme
 		redirected.URL.Host = target.Host
 		redirected.Host = target.Host
-		return real.RoundTrip(redirected)
+		return http.DefaultTransport.RoundTrip(redirected)
 	})
-	t.Cleanup(func() { http.DefaultTransport = real })
 
 	sess, err := newSession(&aws.Config{
 		Region:      aws.String("us-east-1"),
@@ -743,7 +741,7 @@ func newOrgProvider(t *testing.T, org *orgServer, options *ProviderOptions) (*Pr
 		MaxRetries:  aws.Int(0),
 	})
 	require.NoError(t, err)
-	return &Provider{options: options, session: sess}, sess
+	return &Provider{options: options, session: sess, orgTransport: orgTransport}, sess
 }
 
 const orgDiscoveryRole = "arn:aws:iam::999999999999:role/pd-org"
@@ -752,6 +750,7 @@ const orgDiscoveryRole = "arn:aws:iam::999999999999:role/pd-org"
 // no OU is configured, so ListAccounts is read page by page, only active
 // accounts are returned and their names are kept for VerifyMembers.
 func TestDiscoverOrgAccountsListsTheWholeOrganization(t *testing.T) {
+	t.Parallel()
 	org := &orgServer{accounts: map[string]string{
 		"|":   `{"NextToken":"p2","Accounts":[{"Id":"111111111111","Name":"prod","State":"ACTIVE"},{"Id":"222222222222","Name":"old","State":"SUSPENDED"}]}`,
 		"|p2": `{"Accounts":[{"Id":"333333333333","Name":"dev","State":"ACTIVE"}]}`,
@@ -776,6 +775,7 @@ func TestDiscoverOrgAccountsListsTheWholeOrganization(t *testing.T) {
 // ListAccounts is never called (the server has an account there that must not
 // show up).
 func TestDiscoverOrgAccountsScopesToOUs(t *testing.T) {
+	t.Parallel()
 	org := &orgServer{
 		accounts: map[string]string{"|": `{"Accounts":[{"Id":"999999999999","Name":"elsewhere","State":"ACTIVE"}]}`},
 		accountsByParent: map[string]string{
@@ -803,6 +803,7 @@ func TestDiscoverOrgAccountsScopesToOUs(t *testing.T) {
 // TestDiscoverOrgAccountsErrors covers a role that cannot be assumed and a
 // listing AWS refuses, on both paths.
 func TestDiscoverOrgAccountsErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		options ProviderOptions
@@ -814,6 +815,7 @@ func TestDiscoverOrgAccountsErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			options := tt.options
 			p, sess := newOrgProvider(t, &orgServer{}, &options)
 			ids, err := p.discoverOrgAccounts(context.Background(), sess, sess.Config)
