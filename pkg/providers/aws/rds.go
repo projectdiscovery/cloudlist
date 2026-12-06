@@ -221,7 +221,7 @@ func (rp *rdsProvider) getRdsClients(region *string) []*rds.RDS {
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, rp.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(rp.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

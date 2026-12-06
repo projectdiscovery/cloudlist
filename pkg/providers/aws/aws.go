@@ -2,12 +2,21 @@ package aws
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
+	"time"
 
+	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
+	credentialsv2 "github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
+	orgtypes "github.com/aws/aws-sdk-go-v2/service/organizations/types"
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/apigateway"
 	"github.com/aws/aws-sdk-go/service/apigatewayv2"
@@ -20,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go/service/elbv2"
 	"github.com/aws/aws-sdk-go/service/lambda"
 	"github.com/aws/aws-sdk-go/service/lightsail"
-	"github.com/aws/aws-sdk-go/service/organizations"
 	"github.com/aws/aws-sdk-go/service/rds"
 	"github.com/aws/aws-sdk-go/service/route53"
 	"github.com/aws/aws-sdk-go/service/s3"
@@ -43,6 +51,7 @@ type ProviderOptions struct {
 	ExternalId            string
 	AssumeRoleName        string
 	OrgDiscoveryRoleArn   string
+	OrganizationalUnitIds []string
 	AccountIds            []string
 	ExcludeAccountIds     []string
 	Services              schema.ServiceMap
@@ -84,6 +93,9 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 	if orgRoleArn, ok := block.GetMetadata(orgDiscoveryRoleArn); ok {
 		p.OrgDiscoveryRoleArn = orgRoleArn
 	}
+	if ous, ok := block.GetMetadata(organizationalUnitIds); ok {
+		p.OrganizationalUnitIds = splitList(ous)
+	}
 
 	p.Services = block.ResolveServices(Services)
 
@@ -92,17 +104,52 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 	}
 
 	if accountIds, ok := block.GetMetadata(accountIds); ok {
-		p.AccountIds = sliceutil.Dedupe(strings.Split(accountIds, ","))
+		p.AccountIds = splitList(accountIds)
 	}
 	if eids, ok := block.GetMetadata(excludeAccountIds); ok {
-		p.ExcludeAccountIds = sliceutil.Dedupe(strings.Split(eids, ","))
+		p.ExcludeAccountIds = splitList(eids)
 	}
 	return nil
+}
+
+// checkAssumeRoleArn refuses the fields that need the raw credentials session,
+// which assume_role_arn replaces entirely. Stored configs combine
+// assume_role_arn with account_ids and cloudlist used to ignore account_ids
+// there, so it is dropped with a warning instead of refused.
+func (p *ProviderOptions) checkAssumeRoleArn() error {
+	if p.AssumeRoleArn == "" {
+		return nil
+	}
+	if p.AssumeRoleName != "" {
+		return errors.New("assume_role_arn and assume_role_name cannot be used together")
+	}
+	if p.OrgDiscoveryRoleArn != "" {
+		return errors.New("assume_role_arn and org_discovery_role_arn cannot be used together")
+	}
+	if len(p.AccountIds) > 0 {
+		gologger.Warning().Msg("[aws] account_ids is ignored with assume_role_arn")
+		p.AccountIds = nil
+	}
+	return nil
+}
+
+// splitList splits a comma separated option into its trimmed, non-empty,
+// unique entries, so "a, b" yields "b" and not " b".
+func splitList(value string) []string {
+	var out []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return sliceutil.Dedupe(out)
 }
 
 // Provider is a data provider for aws API
 type Provider struct {
 	options           *ProviderOptions
+	accountNamesMu    sync.Mutex
+	accountNames      map[string]string
 	ec2Client         *ec2.EC2
 	route53Client     *route53.Route53
 	s3Client          *s3.S3
@@ -121,6 +168,21 @@ type Provider struct {
 	session           *session.Session
 }
 
+// requestTimeout bounds one AWS API request, the response body included, so a
+// call that gets no answer fails (after the SDK's retries) instead of holding
+// the discovery forever. List pages come back in seconds; two minutes leaves
+// room for a large page on a slow link.
+var requestTimeout = 2 * time.Minute
+
+// newSession is session.NewSession with requestTimeout on the HTTP client.
+// The SDK's default client has no timeout.
+func newSession(config *aws.Config) (*session.Session, error) {
+	if config.HTTPClient == nil {
+		config.HTTPClient = &http.Client{Timeout: requestTimeout}
+	}
+	return session.NewSession(config)
+}
+
 // New creates a new provider client for aws API
 func New(block schema.OptionBlock) (*Provider, error) {
 	options := &ProviderOptions{}
@@ -128,18 +190,8 @@ func New(block schema.OptionBlock) (*Provider, error) {
 		return nil, err
 	}
 
-	// assume_role_arn replaces the session entirely, so it cannot be combined
-	// with multi-account fields that require the raw credentials session
-	if options.AssumeRoleArn != "" {
-		if options.AssumeRoleName != "" {
-			return nil, errors.New("assume_role_arn and assume_role_name cannot be used together")
-		}
-		if options.OrgDiscoveryRoleArn != "" {
-			return nil, errors.New("assume_role_arn and org_discovery_role_arn cannot be used together")
-		}
-		if len(options.AccountIds) > 0 {
-			return nil, errors.New("assume_role_arn and account_ids cannot be used together")
-		}
+	if err := options.checkAssumeRoleArn(); err != nil {
+		return nil, err
 	}
 
 	provider := &Provider{options: options}
@@ -160,7 +212,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 
 	// Handle role assumption for assume_role_arn case
 	if options.AssumeRoleArn != "" {
-		stsSession, err := session.NewSession(config)
+		stsSession, err := newSession(config)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not establish session with AWS config")
 		}
@@ -187,7 +239,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 		}
 
 		assumedCredentials := assumeRoleOutput.Credentials
-		sess, err = session.NewSession(&aws.Config{
+		sess, err = newSession(&aws.Config{
 			Credentials: credentials.NewStaticCredentials(
 				*assumedCredentials.AccessKeyId,
 				*assumedCredentials.SecretAccessKey,
@@ -199,7 +251,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 			return nil, errors.Wrap(err, "could not assume role")
 		}
 	} else {
-		sess, err = session.NewSession(config)
+		sess, err = newSession(config)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not establish a session")
 		}
@@ -246,21 +298,9 @@ func New(block schema.OptionBlock) (*Provider, error) {
 
 	if err != nil && options.AssumeRoleName != "" && len(options.AccountIds) > 0 {
 		// Base user doesn't have DescribeRegions permission, try with assumed role
-		var regionErr error
-		for _, accountId := range options.AccountIds {
-			tempSession, err := createAssumedRoleSession(options, sess, config, accountId)
-			if err != nil {
-				regionErr = err
-				continue
-			}
-			tempRC := ec2.New(tempSession)
-			regions, regionErr = tempRC.DescribeRegions(&ec2.DescribeRegionsInput{})
-			if regionErr == nil {
-				break
-			}
-		}
-		if regionErr != nil {
-			return nil, errors.Wrap(regionErr, "could not get list of regions with any account")
+		regions, err = regionsFromMemberRoles(options, sess, config)
+		if err != nil {
+			return nil, err
 		}
 	} else if err != nil {
 		return nil, errors.Wrap(err, "could not get list of regions")
@@ -272,7 +312,53 @@ func New(block schema.OptionBlock) (*Provider, error) {
 	return provider, nil
 }
 
+// regionsFromMemberRoles lists the regions with the member role of each
+// account in turn until one answers. An account that refuses moves on to the
+// next one; a failure of the service ends the search (see sharedFailure).
+func regionsFromMemberRoles(options *ProviderOptions, sess *session.Session, config *aws.Config) (*ec2.DescribeRegionsOutput, error) {
+	var regionErr error
+	for _, accountId := range options.AccountIds {
+		tempSession, err := createAssumedRoleSession(options, sess, config, accountId)
+		if err != nil {
+			regionErr = err
+			if sharedFailure(err, true) {
+				break
+			}
+			continue
+		}
+		regions, err := ec2.New(tempSession).DescribeRegions(&ec2.DescribeRegionsInput{})
+		if err == nil {
+			return regions, nil
+		}
+		regionErr = err
+		if sharedFailure(err, false) {
+			break
+		}
+	}
+	return nil, errors.Wrap(regionErr, "could not get list of regions with any account")
+}
+
+// sharedFailure reports whether a failed call, after the SDK's own retries,
+// would fail the same way for the next account: no answer from AWS (a
+// timeout, a refused connection) or a 5xx. Throttling counts too on the STS
+// call every account shares (sharedCall), but a member's EC2 throttle is that
+// account's own quota, which EC2 reports as a 503.
+func sharedFailure(err error, sharedCall bool) bool {
+	var answered awserr.RequestFailure
+	if !stderrors.As(err, &answered) {
+		return true
+	}
+	if answered.StatusCode() == http.StatusTooManyRequests || request.IsErrorThrottle(answered) {
+		return sharedCall
+	}
+	return answered.StatusCode() >= 500
+}
+
 func createAssumedRoleSession(options *ProviderOptions, sess *session.Session, config *aws.Config, accountId string) (*session.Session, error) {
+	return createAssumedRoleSessionContext(context.Background(), options, sess, config, accountId)
+}
+
+func createAssumedRoleSessionContext(ctx context.Context, options *ProviderOptions, sess *session.Session, config *aws.Config, accountId string) (*session.Session, error) {
 	stsClient := sts.New(sess)
 	roleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, options.AssumeRoleName)
 
@@ -290,19 +376,22 @@ func createAssumedRoleSession(options *ProviderOptions, sess *session.Session, c
 		roleInput.ExternalId = aws.String(options.ExternalId)
 	}
 
-	assumeRoleOutput, err := stsClient.AssumeRole(roleInput)
+	assumeRoleOutput, err := stsClient.AssumeRoleWithContext(ctx, roleInput)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to assume role for DescribeRegions")
 	}
 
 	assumedCredentials := assumeRoleOutput.Credentials
-	tempSession, err := session.NewSession(&aws.Config{
+	tempSession, err := newSession(&aws.Config{
 		Credentials: credentials.NewStaticCredentials(
 			*assumedCredentials.AccessKeyId,
 			*assumedCredentials.SecretAccessKey,
 			*assumedCredentials.SessionToken,
 		),
 		Region: config.Region,
+		// Unset outside tests, which point every call at one server.
+		Endpoint:   config.Endpoint,
+		MaxRetries: config.MaxRetries,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create assumed role session for DescribeRegions")
@@ -328,34 +417,162 @@ func (p *Provider) discoverOrgAccounts(ctx context.Context, sess *session.Sessio
 		return nil, errors.Wrap(err, "could not assume org discovery role")
 	}
 
-	orgSess, err := session.NewSession(&aws.Config{
-		Region: config.Region,
-		Credentials: credentials.NewStaticCredentials(
+	// aws-sdk-go v1 only knows the account Status field, which AWS retired on
+	// 9 September 2026; State replaces it and needs the v2 client.
+	orgClient := organizations.New(organizations.Options{
+		Region:     aws.StringValue(config.Region),
+		HTTPClient: &http.Client{Timeout: requestTimeout},
+		Credentials: awsv2.NewCredentialsCache(credentialsv2.NewStaticCredentialsProvider(
 			*assumeOut.Credentials.AccessKeyId,
 			*assumeOut.Credentials.SecretAccessKey,
 			*assumeOut.Credentials.SessionToken,
-		),
+		)),
 	})
-	if err != nil {
-		return nil, errors.Wrap(err, "could not create org discovery session")
+	var accounts []orgtypes.Account
+	if len(p.options.OrganizationalUnitIds) > 0 {
+		accounts, err = accountsUnder(ctx, orgClient, p.options.OrganizationalUnitIds)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		pages := organizations.NewListAccountsPaginator(orgClient, &organizations.ListAccountsInput{})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, errors.Wrap(err, "could not list org accounts")
+			}
+			accounts = append(accounts, page.Accounts...)
+		}
 	}
 
-	orgClient := organizations.New(orgSess)
-	var accountIDs []string
+	accountIDs, names := activeOrgAccounts(accounts)
+	p.accountNamesMu.Lock()
+	p.accountNames = names
+	p.accountNamesMu.Unlock()
+	return accountIDs, nil
+}
 
-	err = orgClient.ListAccountsPagesWithContext(ctx, &organizations.ListAccountsInput{}, func(page *organizations.ListAccountsOutput, lastPage bool) bool {
-		for _, acct := range page.Accounts {
-			if acct.Status != nil && *acct.Status == "ACTIVE" && acct.Id != nil {
-				accountIDs = append(accountIDs, *acct.Id)
+// ouLister lists what sits directly under an organization root or OU.
+type ouLister interface {
+	organizations.ListAccountsForParentAPIClient
+	organizations.ListOrganizationalUnitsForParentAPIClient
+}
+
+// accountsUnder lists the accounts under each root or OU, walking nested OUs.
+// An account reached through two parents is listed once.
+func accountsUnder(ctx context.Context, client ouLister, parents []string) ([]orgtypes.Account, error) {
+	var accounts []orgtypes.Account
+	seenAccount := make(map[string]struct{})
+	seenParent := make(map[string]struct{})
+	queue := append([]string(nil), parents...)
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		if _, ok := seenParent[parent]; ok {
+			continue
+		}
+		seenParent[parent] = struct{}{}
+
+		accountPages := organizations.NewListAccountsForParentPaginator(client, &organizations.ListAccountsForParentInput{ParentId: awsv2.String(parent)})
+		for accountPages.HasMorePages() {
+			page, err := accountPages.NextPage(ctx)
+			if err != nil {
+				return nil, errors.Wrapf(err, "could not list accounts under %s", parent)
+			}
+			for _, acct := range page.Accounts {
+				if acct.Id == nil {
+					continue
+				}
+				if _, ok := seenAccount[*acct.Id]; ok {
+					continue
+				}
+				seenAccount[*acct.Id] = struct{}{}
+				accounts = append(accounts, acct)
 			}
 		}
-		return true
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "could not list org accounts")
-	}
 
-	return accountIDs, nil
+		ouPages := organizations.NewListOrganizationalUnitsForParentPaginator(client, &organizations.ListOrganizationalUnitsForParentInput{ParentId: awsv2.String(parent)})
+		for ouPages.HasMorePages() {
+			page, err := ouPages.NextPage(ctx)
+			if err != nil {
+				return nil, errors.Wrapf(err, "could not list organizational units under %s", parent)
+			}
+			for _, ou := range page.OrganizationalUnits {
+				if ou.Id != nil {
+					queue = append(queue, *ou.Id)
+				}
+			}
+		}
+	}
+	return accounts, nil
+}
+
+// activeOrgAccounts returns the IDs of the active accounts and the name of
+// each.
+func activeOrgAccounts(accounts []orgtypes.Account) ([]string, map[string]string) {
+	var ids []string
+	names := make(map[string]string)
+	for _, acct := range accounts {
+		if acct.Id == nil || acct.State != orgtypes.AccountStateActive {
+			continue
+		}
+		ids = append(ids, *acct.Id)
+		if acct.Name != nil {
+			names[*acct.Id] = *acct.Name
+		}
+	}
+	return ids, names
+}
+
+// VerifyMembers checks each member account through its member role, with the
+// rule verifyContext uses: the account is readable when one selected service
+// can be listed. It reports nothing for a connection without member accounts.
+func (p *Provider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, error) {
+	if p.options.AssumeRoleName == "" || len(p.options.AccountIds) == 0 {
+		return nil, nil
+	}
+	p.accountNamesMu.Lock()
+	names := p.accountNames
+	p.accountNamesMu.Unlock()
+
+	results := make([]schema.MemberAccess, len(p.options.AccountIds))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, memberVerifyConcurrency)
+	for i, accountID := range p.options.AccountIds {
+		results[i] = schema.MemberAccess{ID: accountID, Name: names[accountID]}
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return nil, ctx.Err()
+		}
+		wg.Add(1)
+		go func(i int, accountID string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			results[i].Err = p.verifyMember(ctx, accountID)
+		}(i, accountID)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+const memberVerifyConcurrency = 20
+
+func (p *Provider) verifyMember(ctx context.Context, accountID string) error {
+	memberSession, err := createAssumedRoleSessionContext(ctx, p.options, p.session, p.session.Config, accountID)
+	if err != nil {
+		return err
+	}
+	member := &Provider{options: p.options, session: memberSession}
+	member.initServices(memberSession)
+	return member.verifyContext(ctx)
 }
 
 func (p *Provider) initServices(sess *session.Session) {
@@ -414,6 +631,10 @@ const assumeRoleSessionName = "assume_role_session_name"
 const accountIds = "account_ids"
 const excludeAccountIds = "exclude_account_ids"
 const orgDiscoveryRoleArn = "org_discovery_role_arn"
+
+// organizationalUnitIds limits organization discovery to the accounts under
+// these OUs or roots, nested OUs included.
+const organizationalUnitIds = "organizational_unit_ids"
 
 // Name returns the name of the provider
 func (p *Provider) Name() string {
@@ -592,89 +813,92 @@ func (p *Provider) Verify(ctx context.Context) error {
 }
 
 func (p *Provider) verify() error {
-	var success bool
+	return p.verifyContext(context.Background())
+}
 
-	// Try EC2 DescribeRegions (lightweight operation)
-	if p.ec2Client != nil {
-		_, err := p.ec2Client.DescribeRegions(&ec2.DescribeRegionsInput{})
-		if err == nil {
-			success = true
+// verifyContext succeeds when one read of an enabled service works. It
+// returns the last read's error otherwise, so the caller can say why.
+func (p *Provider) verifyContext(ctx context.Context) error {
+	probes := []func() error{}
+	add := func(enabled bool, probe func() error) {
+		if enabled {
+			probes = append(probes, probe)
 		}
 	}
+	add(p.ec2Client != nil, func() error {
+		_, err := p.ec2Client.DescribeRegionsWithContext(ctx, &ec2.DescribeRegionsInput{})
+		return err
+	})
+	add(p.route53Client != nil, func() error {
+		_, err := p.route53Client.ListHostedZonesWithContext(ctx, &route53.ListHostedZonesInput{MaxItems: aws.String("1")})
+		return err
+	})
+	add(p.s3Client != nil, func() error {
+		_, err := p.s3Client.ListBucketsWithContext(ctx, &s3.ListBucketsInput{})
+		return err
+	})
+	add(p.lambdaClient != nil, func() error {
+		_, err := p.lambdaClient.ListFunctionsWithContext(ctx, &lambda.ListFunctionsInput{MaxItems: aws.Int64(1)})
+		return err
+	})
+	add(p.apiGateway != nil, func() error {
+		_, err := p.apiGateway.GetRestApisWithContext(ctx, &apigateway.GetRestApisInput{Limit: aws.Int64(1)})
+		return err
+	})
+	add(p.apiGatewayV2 != nil, func() error {
+		_, err := p.apiGatewayV2.GetApisWithContext(ctx, &apigatewayv2.GetApisInput{MaxResults: aws.String("1")})
+		return err
+	})
+	add(p.albClient != nil, func() error {
+		_, err := p.albClient.DescribeLoadBalancersWithContext(ctx, &elbv2.DescribeLoadBalancersInput{PageSize: aws.Int64(1)})
+		return err
+	})
+	add(p.elbClient != nil, func() error {
+		_, err := p.elbClient.DescribeLoadBalancersWithContext(ctx, &elb.DescribeLoadBalancersInput{PageSize: aws.Int64(1)})
+		return err
+	})
+	add(p.lightsailClient != nil, func() error {
+		_, err := p.lightsailClient.GetRegionsWithContext(ctx, &lightsail.GetRegionsInput{})
+		return err
+	})
+	add(p.cloudFrontClient != nil, func() error {
+		_, err := p.cloudFrontClient.ListDistributionsWithContext(ctx, &cloudfront.ListDistributionsInput{MaxItems: aws.Int64(1)})
+		return err
+	})
+	add(p.ecsClient != nil, func() error {
+		_, err := p.ecsClient.ListClustersWithContext(ctx, &ecs.ListClustersInput{MaxResults: aws.Int64(1)})
+		return err
+	})
+	add(p.eksClient != nil, func() error {
+		_, err := p.eksClient.ListClustersWithContext(ctx, &eks.ListClustersInput{MaxResults: aws.Int64(1)})
+		return err
+	})
+	add(p.rdsClient != nil, func() error {
+		_, err := p.rdsClient.DescribeDBInstancesWithContext(ctx, &rds.DescribeDBInstancesInput{MaxRecords: aws.Int64(20)})
+		return err
+	})
+	add(p.elastiCacheClient != nil, func() error {
+		_, err := p.elastiCacheClient.DescribeCacheClustersWithContext(ctx, &elasticache.DescribeCacheClustersInput{MaxRecords: aws.Int64(20)})
+		return err
+	})
 
-	// Try other services with simple operations if EC2 failed
-	if !success && p.route53Client != nil {
-		_, err := p.route53Client.ListHostedZones(&route53.ListHostedZonesInput{})
+	// The first enabled service decides the reason shown; later ones only
+	// rescue a role that can read some services but not that one.
+	var firstErr error
+	for _, probe := range probes {
+		err := probe()
 		if err == nil {
-			success = true
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = err
 		}
 	}
-
-	if !success && p.s3Client != nil {
-		_, err := p.s3Client.ListBuckets(&s3.ListBucketsInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.lambdaClient != nil {
-		_, err := p.lambdaClient.ListFunctions(&lambda.ListFunctionsInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.apiGateway != nil {
-		_, err := p.apiGateway.GetRestApis(&apigateway.GetRestApisInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.apiGatewayV2 != nil {
-		_, err := p.apiGatewayV2.GetApis(&apigatewayv2.GetApisInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.albClient != nil {
-		_, err := p.albClient.DescribeLoadBalancers(&elbv2.DescribeLoadBalancersInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.elbClient != nil {
-		_, err := p.elbClient.DescribeLoadBalancers(&elb.DescribeLoadBalancersInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.lightsailClient != nil {
-		_, err := p.lightsailClient.GetRegions(&lightsail.GetRegionsInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.cloudFrontClient != nil {
-		_, err := p.cloudFrontClient.ListDistributions(&cloudfront.ListDistributionsInput{})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if !success && p.rdsClient != nil {
-		_, err := p.rdsClient.DescribeDBInstances(&rds.DescribeDBInstancesInput{MaxRecords: aws.Int64(20)})
-		if err == nil {
-			success = true
-		}
-	}
-
-	if success {
-		return nil
+	if firstErr != nil {
+		return errors.Wrap(firstErr, "failed to verify AWS credentials")
 	}
 	return errors.New("failed to verify AWS credentials: no accessible services found")
 }

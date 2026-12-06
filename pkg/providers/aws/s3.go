@@ -192,7 +192,7 @@ func (s *s3Provider) getS3Client(region, roleARN string) *s3.S3 {
 
 	// For role-based access, create a new session with assumed role credentials
 	creds := stscreds.NewCredentials(s.session, roleARN)
-	assumeSession, err := session.NewSession(&aws.Config{
+	assumeSession, err := newSession(&aws.Config{
 		Region:      aws.String(region),
 		Credentials: creds,
 	})
