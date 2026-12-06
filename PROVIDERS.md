@@ -286,7 +286,11 @@ Microsoft Azure can be integrated by using the following configuration block.
  subscription_id: $AZURE_SUBSCRIPTION_ID
  #use_cli_auth if set to true cloudlist will use azure cli auth
  use_cli_auth: true
+ # service_concurrency limits Azure service fetches per subscription (default: 2)
+ service_concurrency: 2
 ```
+
+`service_concurrency` accepts a positive integer. Set it to `1` for serial service fetching. It limits service-level overlap, not concurrency inside individual services; higher values can increase Azure API throttling.
 
 `tenant_id`, `client_id`, `client_secret` can be obtained/generated from   `All services` > `Azure Active Directory` > `App registrations`
 `subscription_id` can be retrieved from  `All services` > `Subscriptions`
