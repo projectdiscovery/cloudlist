@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/lambda"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 )
 
 // lambdaAndapiGatewayProvider is a provider for AWS Lambda and API Gateway resources
@@ -80,16 +81,32 @@ func (ap *lambdaAndapiGatewayProvider) GetResource(ctx context.Context) (*schema
 	return list, nil
 }
 
+// getRestAPIs returns every REST API of the region. GetRestApis returns at most
+// 500 items per call, and only the first page used to be read.
+func getRestAPIs(apiGatewayClient *apigateway.APIGateway) ([]*apigateway.RestApi, error) {
+	var apis []*apigateway.RestApi
+	err := apiGatewayClient.GetRestApisPages(&apigateway.GetRestApisInput{Limit: aws.Int64(500)}, func(page *apigateway.GetRestApisOutput, _ bool) bool {
+		apis = append(apis, page.Items...)
+		return true
+	})
+	// A failure on a later page still returns the APIs read so far, so the
+	// callers can keep them and report the error.
+	return apis, err
+}
+
 // listAPIGateways lists all API Gateway resources
 func (ap *lambdaAndapiGatewayProvider) listAPIGateways(regionName string, apiGatewayClient *apigateway.APIGateway) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	apis, err := apiGatewayClient.GetRestApis(&apigateway.GetRestApisInput{Limit: aws.Int64(500)})
+	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not list APIs")
+		if len(apis) == 0 {
+			return nil, errors.Wrap(err, "could not list APIs")
+		}
+		gologger.Warning().Msgf("Could not list all APIs in %s, continuing with the %d already listed: %s\n", regionName, len(apis), err)
 	}
 
-	for _, api := range apis.Items {
+	for _, api := range apis {
 		apiBaseURL := fmt.Sprintf("https://%s.execute-api.%s.amazonaws.com", *api.Id, regionName)
 
 		// Extract metadata for this API Gateway
@@ -115,9 +132,12 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGateways(regionName string, apiGat
 func (ap *lambdaAndapiGatewayProvider) listAPIGatewayLambdaIntegrations(regionName string, apiGatewayClient *apigateway.APIGateway, lambdaClient *lambda.Lambda) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	apis, err := apiGatewayClient.GetRestApis(&apigateway.GetRestApisInput{Limit: aws.Int64(500)})
+	apis, err := getRestAPIs(apiGatewayClient)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not list APIs")
+		if len(apis) == 0 {
+			return nil, errors.Wrap(err, "could not list APIs")
+		}
+		gologger.Warning().Msgf("Could not list all APIs in %s, continuing with the %d already listed: %s\n", regionName, len(apis), err)
 	}
 
 	// List Lambda functions and create a mapping
@@ -133,7 +153,7 @@ func (ap *lambdaAndapiGatewayProvider) listAPIGatewayLambdaIntegrations(regionNa
 	}
 
 	// Iterate over each API Gateway to find Lambda integrations
-	for _, api := range apis.Items {
+	for _, api := range apis {
 		apiBaseURL := fmt.Sprintf("https://%s.execute-api.%s.amazonaws.com", *api.Id, regionName)
 
 		// Get resources for the API
