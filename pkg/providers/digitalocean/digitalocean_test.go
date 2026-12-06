@@ -222,3 +222,19 @@ func TestVerify(t *testing.T) {
 	dropletsOnly := &Provider{client: client, services: schema.ServiceMap{"droplet": {}, "kubernetes": {}}}
 	assert.NoError(t, dropletsOnly.Verify(context.Background()), "an unreadable best-effort service does not fail discovery")
 }
+
+func TestAppWithoutRegion(t *testing.T) {
+	provider := newTestProvider(t, map[string]string{
+		"/v2/apps": `{"apps": [
+			{"id": "a1", "live_domain": "one.ondigitalocean.app"},
+			{"id": "a2", "live_domain": "two.ondigitalocean.app", "region": {"slug": "nyc"}}
+		]}`,
+	}, "app")
+
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	byValue := resourcesByValue(resources)
+	require.Contains(t, byValue, "one.ondigitalocean.app")
+	assert.NotContains(t, byValue["one.ondigitalocean.app"].Metadata, "region_slug")
+	assert.Equal(t, "nyc", byValue["two.ondigitalocean.app"].Metadata["region_slug"])
+}
