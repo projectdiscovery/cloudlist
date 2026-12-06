@@ -2,16 +2,21 @@ package aws
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	credentialsv2 "github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/organizations"
 	orgtypes "github.com/aws/aws-sdk-go-v2/service/organizations/types"
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/apigateway"
 	"github.com/aws/aws-sdk-go/service/apigatewayv2"
@@ -163,6 +168,21 @@ type Provider struct {
 	session           *session.Session
 }
 
+// requestTimeout bounds one AWS API request, the response body included, so a
+// call that gets no answer fails (after the SDK's retries) instead of holding
+// the discovery forever. List pages come back in seconds; two minutes leaves
+// room for a large page on a slow link.
+var requestTimeout = 2 * time.Minute
+
+// newSession is session.NewSession with requestTimeout on the HTTP client.
+// The SDK's default client has no timeout.
+func newSession(config *aws.Config) (*session.Session, error) {
+	if config.HTTPClient == nil {
+		config.HTTPClient = &http.Client{Timeout: requestTimeout}
+	}
+	return session.NewSession(config)
+}
+
 // New creates a new provider client for aws API
 func New(block schema.OptionBlock) (*Provider, error) {
 	options := &ProviderOptions{}
@@ -192,7 +212,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 
 	// Handle role assumption for assume_role_arn case
 	if options.AssumeRoleArn != "" {
-		stsSession, err := session.NewSession(config)
+		stsSession, err := newSession(config)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not establish session with AWS config")
 		}
@@ -219,7 +239,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 		}
 
 		assumedCredentials := assumeRoleOutput.Credentials
-		sess, err = session.NewSession(&aws.Config{
+		sess, err = newSession(&aws.Config{
 			Credentials: credentials.NewStaticCredentials(
 				*assumedCredentials.AccessKeyId,
 				*assumedCredentials.SecretAccessKey,
@@ -231,7 +251,7 @@ func New(block schema.OptionBlock) (*Provider, error) {
 			return nil, errors.Wrap(err, "could not assume role")
 		}
 	} else {
-		sess, err = session.NewSession(config)
+		sess, err = newSession(config)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not establish a session")
 		}
@@ -278,21 +298,9 @@ func New(block schema.OptionBlock) (*Provider, error) {
 
 	if err != nil && options.AssumeRoleName != "" && len(options.AccountIds) > 0 {
 		// Base user doesn't have DescribeRegions permission, try with assumed role
-		var regionErr error
-		for _, accountId := range options.AccountIds {
-			tempSession, err := createAssumedRoleSession(options, sess, config, accountId)
-			if err != nil {
-				regionErr = err
-				continue
-			}
-			tempRC := ec2.New(tempSession)
-			regions, regionErr = tempRC.DescribeRegions(&ec2.DescribeRegionsInput{})
-			if regionErr == nil {
-				break
-			}
-		}
-		if regionErr != nil {
-			return nil, errors.Wrap(regionErr, "could not get list of regions with any account")
+		regions, err = regionsFromMemberRoles(options, sess, config)
+		if err != nil {
+			return nil, err
 		}
 	} else if err != nil {
 		return nil, errors.Wrap(err, "could not get list of regions")
@@ -302,6 +310,48 @@ func New(block schema.OptionBlock) (*Provider, error) {
 
 	provider.initServices(sess)
 	return provider, nil
+}
+
+// regionsFromMemberRoles lists the regions with the member role of each
+// account in turn until one answers. An account that refuses moves on to the
+// next one; a failure of the service ends the search (see sharedFailure).
+func regionsFromMemberRoles(options *ProviderOptions, sess *session.Session, config *aws.Config) (*ec2.DescribeRegionsOutput, error) {
+	var regionErr error
+	for _, accountId := range options.AccountIds {
+		tempSession, err := createAssumedRoleSession(options, sess, config, accountId)
+		if err != nil {
+			regionErr = err
+			if sharedFailure(err, true) {
+				break
+			}
+			continue
+		}
+		regions, err := ec2.New(tempSession).DescribeRegions(&ec2.DescribeRegionsInput{})
+		if err == nil {
+			return regions, nil
+		}
+		regionErr = err
+		if sharedFailure(err, false) {
+			break
+		}
+	}
+	return nil, errors.Wrap(regionErr, "could not get list of regions with any account")
+}
+
+// sharedFailure reports whether a failed call, after the SDK's own retries,
+// would fail the same way for the next account: no answer from AWS (a
+// timeout, a refused connection) or a 5xx. Throttling counts too on the STS
+// call every account shares (sharedCall), but a member's EC2 throttle is that
+// account's own quota, which EC2 reports as a 503.
+func sharedFailure(err error, sharedCall bool) bool {
+	var answered awserr.RequestFailure
+	if !stderrors.As(err, &answered) {
+		return true
+	}
+	if answered.StatusCode() == http.StatusTooManyRequests || request.IsErrorThrottle(answered) {
+		return sharedCall
+	}
+	return answered.StatusCode() >= 500
 }
 
 func createAssumedRoleSession(options *ProviderOptions, sess *session.Session, config *aws.Config, accountId string) (*session.Session, error) {
@@ -332,13 +382,16 @@ func createAssumedRoleSessionContext(ctx context.Context, options *ProviderOptio
 	}
 
 	assumedCredentials := assumeRoleOutput.Credentials
-	tempSession, err := session.NewSession(&aws.Config{
+	tempSession, err := newSession(&aws.Config{
 		Credentials: credentials.NewStaticCredentials(
 			*assumedCredentials.AccessKeyId,
 			*assumedCredentials.SecretAccessKey,
 			*assumedCredentials.SessionToken,
 		),
 		Region: config.Region,
+		// Unset outside tests, which point every call at one server.
+		Endpoint:   config.Endpoint,
+		MaxRetries: config.MaxRetries,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create assumed role session for DescribeRegions")
@@ -367,7 +420,8 @@ func (p *Provider) discoverOrgAccounts(ctx context.Context, sess *session.Sessio
 	// aws-sdk-go v1 only knows the account Status field, which AWS retired on
 	// 9 September 2026; State replaces it and needs the v2 client.
 	orgClient := organizations.New(organizations.Options{
-		Region: aws.StringValue(config.Region),
+		Region:     aws.StringValue(config.Region),
+		HTTPClient: &http.Client{Timeout: requestTimeout},
 		Credentials: awsv2.NewCredentialsCache(credentialsv2.NewStaticCredentialsProvider(
 			*assumeOut.Credentials.AccessKeyId,
 			*assumeOut.Credentials.SecretAccessKey,

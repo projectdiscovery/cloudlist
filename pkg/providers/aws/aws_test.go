@@ -2,11 +2,23 @@ package aws
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/organizations"
 	orgtypes "github.com/aws/aws-sdk-go-v2/service/organizations/types"
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/service/eks"
+	"github.com/aws/aws-sdk-go/service/elbv2"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -240,4 +252,180 @@ func TestCheckAssumeRoleArn(t *testing.T) {
 			assert.Equal(t, tt.wantIds, options.AccountIds)
 		})
 	}
+}
+
+// TestCallThatNeverAnswersFails is a member account whose AssumeRole gets no
+// answer: the load balancer listing must fail instead of waiting forever.
+func TestCallThatNeverAnswersFails(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	old := requestTimeout
+	requestTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = old })
+
+	sess, err := newSession(&aws.Config{
+		Region:      aws.String("us-east-1"),
+		Endpoint:    aws.String(server.URL),
+		Credentials: credentials.NewStaticCredentials("test", "test", ""),
+		MaxRetries:  aws.Int(0),
+	})
+	require.NoError(t, err)
+	ep := &elbV2Provider{session: sess, options: ProviderOptions{AssumeRoleName: "pd-read", AccountIds: []string{"111111111111"}}}
+	albClients, ec2Clients := ep.getElbV2AndEc2Clients(aws.String("us-east-1"))
+	require.Len(t, albClients, 2)
+	for _, c := range albClients {
+		require.NotNil(t, c.Config.HTTPClient)
+		assert.Equal(t, requestTimeout, c.Config.HTTPClient.Timeout)
+	}
+	for _, c := range ec2Clients {
+		assert.Equal(t, requestTimeout, c.Config.HTTPClient.Timeout)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := albClients[1].DescribeLoadBalancers(&elbv2.DescribeLoadBalancersInput{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the call never ended")
+	}
+}
+
+// TestMemberRegionsStopAtAStalledEndpoint lists regions through member roles
+// when the base keys cannot. A role an account refuses moves on to the next
+// account; an endpoint that does not answer ends the search, instead of one
+// timeout per member account.
+func TestMemberRegionsStopAtAStalledEndpoint(t *testing.T) {
+	old := requestTimeout
+	requestTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = old })
+	options := &ProviderOptions{AssumeRoleName: "pd-read", AccountIds: []string{"111111111111", "222222222222", "333333333333", "444444444444", "555555555555"}}
+
+	for _, tt := range []struct {
+		name     string
+		stall    bool
+		status   int
+		code     string
+		requests int32
+	}{
+		{"refused by every account", false, http.StatusForbidden, "AccessDenied", 5},
+		{"stalled endpoint", true, 0, "", 1},
+		{"service unavailable", false, http.StatusServiceUnavailable, "ServiceUnavailable", 1},
+		{"throttled", false, http.StatusBadRequest, "Throttling", 1},
+		{"STS 429 without a known code", false, http.StatusTooManyRequests, "SlowDownPlease", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if tt.stall {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+					}
+					return
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>` + tt.code + `</Code><Message>no</Message></Error></ErrorResponse>`))
+			}))
+			t.Cleanup(func() {
+				close(release)
+				server.Close()
+			})
+			sess, err := newSession(&aws.Config{
+				Region:      aws.String("us-east-1"),
+				Endpoint:    aws.String(server.URL),
+				Credentials: credentials.NewStaticCredentials("test", "test", ""),
+				MaxRetries:  aws.Int(0),
+			})
+			require.NoError(t, err)
+
+			_, err = regionsFromMemberRoles(options, sess, sess.Config)
+			require.Error(t, err)
+			assert.Equal(t, tt.requests, requests.Load())
+		})
+	}
+}
+
+// TestEKSTokenUsesTheAccountSession checks the cluster token is signed with
+// the account's credentials, never the host's default chain.
+func TestEKSTokenUsesTheAccountSession(t *testing.T) {
+	none := filepath.Join(t.TempDir(), "none")
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", none)
+	t.Setenv("AWS_CONFIG_FILE", none)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	sess, err := newSession(&aws.Config{
+		Region:      aws.String("eu-west-1"),
+		Credentials: credentials.NewStaticCredentials("AKIDMEMBERACCOUNT", "secret", ""),
+	})
+	require.NoError(t, err)
+	cluster := &eks.Cluster{
+		Name:                 aws.String("prod"),
+		Endpoint:             aws.String("https://prod.eks.example"),
+		CertificateAuthority: &eks.Certificate{Data: aws.String(base64.StdEncoding.EncodeToString([]byte("ca")))},
+	}
+
+	config, err := newRESTConfig(cluster, eks.New(sess))
+	require.NoError(t, err)
+	presigned, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(config.BearerToken, "k8s-aws-v1."))
+	require.NoError(t, err)
+	assert.Contains(t, string(presigned), "AKIDMEMBERACCOUNT")
+	assert.Equal(t, requestTimeout, config.Timeout)
+}
+
+// TestMemberRegionsMoveOnFromAnAccountThrottle: EC2 limits are per account,
+// so a member whose DescribeRegions is throttled hands over to the next one.
+func TestMemberRegionsMoveOnFromAnAccountThrottle(t *testing.T) {
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		switch r.Form.Get("Action") {
+		case "AssumeRole":
+			account := strings.Split(r.Form.Get("RoleArn"), ":")[4]
+			calls = append(calls, "AssumeRole "+account)
+			_, _ = w.Write([]byte(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>AKID` + account + `</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>2030-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`))
+		case "DescribeRegions":
+			throttled := strings.Contains(r.Header.Get("Authorization"), "AKID111111111111")
+			calls = append(calls, fmt.Sprintf("DescribeRegions throttled=%v", throttled))
+			if throttled {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`<Response><Errors><Error><Code>RequestLimitExceeded</Code><Message>Request limit exceeded.</Message></Error></Errors><RequestID>r</RequestID></Response>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<DescribeRegionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r</requestId><regionInfo><item><regionName>us-east-1</regionName><regionEndpoint>ec2.us-east-1.amazonaws.com</regionEndpoint></item></regionInfo></DescribeRegionsResponse>`))
+		default:
+			t.Errorf("unexpected request %s", r.Form.Encode())
+		}
+	}))
+	t.Cleanup(server.Close)
+	sess, err := newSession(&aws.Config{
+		Region:      aws.String("us-east-1"),
+		Endpoint:    aws.String(server.URL),
+		Credentials: credentials.NewStaticCredentials("test", "test", ""),
+		MaxRetries:  aws.Int(0),
+	})
+	require.NoError(t, err)
+	options := &ProviderOptions{AssumeRoleName: "pd-read", AccountIds: []string{"111111111111", "222222222222"}}
+
+	regions, err := regionsFromMemberRoles(options, sess, sess.Config)
+	require.NoError(t, err)
+	require.Len(t, regions.Regions, 1)
+	assert.Equal(t, []string{"AssumeRole 111111111111", "DescribeRegions throttled=true", "AssumeRole 222222222222", "DescribeRegions throttled=false"}, calls)
 }
