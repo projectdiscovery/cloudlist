@@ -37,10 +37,13 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 		subdomains, err := d.fetchSubdomains(ctx, urlStr)
 		if err != nil {
 			gologger.Warning().Msgf("Could not read custom provider url %s: %s\n", redactURL(urlStr), redactErr(err))
-			if firstErr == nil {
-				firstErr = err
+			// a body cut off partway still yields the names read before the cut
+			if len(subdomains) == 0 {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
-			continue
 		}
 		succeeded++
 		for subdomain := range subdomains {
@@ -101,7 +104,7 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, err
+		return subdomainSet, err
 	}
 	return subdomainSet, nil
 }

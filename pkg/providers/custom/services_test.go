@@ -63,6 +63,21 @@ func TestGetResourceKeepsLinesWithInvalidEscapes(t *testing.T) {
 	require.Equal(t, []string{"www.example.com"}, dnsNames(t, newTestProvider(srv.URL)))
 }
 
+func TestGetResourceKeepsNamesBeforeTruncatedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100000")
+		_, _ = w.Write([]byte("api.example.com\n"))
+		w.(http.Flusher).Flush()
+		// cut the connection before the advertised body ends
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srv.Close()
+	require.Equal(t, []string{"api.example.com"}, dnsNames(t, newTestProvider(srv.URL)))
+}
+
 func TestGetResourceReadsLinesLongerThan64KB(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("first.example.com\n" + strings.Repeat("x", 100*1024) + "\nlast.example.com\n"))
