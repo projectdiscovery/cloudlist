@@ -11,6 +11,7 @@ import (
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/alb"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/cs"
+	"github.com/aliyun/alibaba-cloud-sdk-go/services/ecs"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/slb"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/vpc"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
@@ -147,4 +148,67 @@ func (h hostRewriter) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.URL.Host = string(h)
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// TestVerify checks a connection the way aurora does (Verify when the provider
+// has one, otherwise a full listing) against an API that refuses the key for
+// some services.
+func TestVerify(t *testing.T) {
+	refusal := `{"RequestId":"r","Code":"InvalidAccessKeyId.NotFound","Message":"Specified access key is not found."}`
+	newProvider := func(t *testing.T, allowed func(r *http.Request) bool) *Provider {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, r.ParseForm())
+			w.Header().Set("Content-Type", "application/json")
+			// The API refuses a page size sent without a page number.
+			for _, pair := range [][2]string{{"PageSize", "PageNumber"}, {"page_size", "page_number"}} {
+				if r.Form.Get(pair[0]) != "" && r.Form.Get(pair[1]) == "" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"RequestId":"r","Code":"MissingPageNumber","Message":"PageNumber is mandatory with PageSize."}`))
+					return
+				}
+			}
+			if !allowed(r) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(refusal))
+				return
+			}
+			_, _ = w.Write([]byte(`{"TotalCount":0,"LoadBalancers":{"LoadBalancer":[]}}`))
+		}))
+		t.Cleanup(server.Close)
+		config := sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(false)
+		config.Transport = hostRewriter(server.Listener.Addr().String())
+		credential := credentials.NewAccessKeyCredential("test", "test")
+		ecsClient, err := ecs.NewClientWithOptions("cn-hangzhou", config, credential)
+		require.NoError(t, err)
+		slbClient, err := slb.NewClientWithOptions("cn-hangzhou", config, credential)
+		require.NoError(t, err)
+		albClient, err := alb.NewClientWithOptions("cn-hangzhou", config, credential)
+		require.NoError(t, err)
+		vpcClient, err := vpc.NewClientWithOptions("cn-hangzhou", config, credential)
+		require.NoError(t, err)
+		csClient, err := cs.NewClientWithOptions("cn-hangzhou", config, credential)
+		require.NoError(t, err)
+		ecsClient.Domain, slbClient.Domain, albClient.Domain, vpcClient.Domain, csClient.Domain = "alibaba.test", "alibaba.test", "alibaba.test", "alibaba.test", "alibaba.test"
+		return &Provider{id: "test", ecsClient: ecsClient, slbClient: slbClient, albClient: albClient, vpcClient: vpcClient, csClient: csClient}
+	}
+	verify := func(p schema.Provider) error {
+		if v, ok := p.(schema.VerifiableProvider); ok {
+			return v.Verify(context.Background())
+		}
+		_, err := p.Resources(context.Background())
+		return err
+	}
+
+	t.Run("a key every service refuses fails", func(t *testing.T) {
+		err := verify(newProvider(t, func(*http.Request) bool { return false }))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "InvalidAccessKeyId.NotFound")
+	})
+	for _, action := range []string{"DescribeLoadBalancers", "DescribeEipAddresses", "ack"} {
+		t.Run("a key that lists only "+action+" passes, as its discovery finds that service", func(t *testing.T) {
+			require.NoError(t, verify(newProvider(t, func(r *http.Request) bool {
+				return r.Form.Get("Action") == action || (action == "ack" && r.URL.Path == "/api/v1/clusters")
+			})))
+		})
+	}
 }

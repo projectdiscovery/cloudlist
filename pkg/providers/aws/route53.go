@@ -228,7 +228,7 @@ func (r *route53Provider) getRoute53Clients() []*route53.Route53 {
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, r.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(r.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      aws.String("us-east-1"),
 			Credentials: creds,
 		})

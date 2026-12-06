@@ -324,7 +324,7 @@ func (ap *lambdaAndapiGatewayProvider) getApiGatewayAndLamdaClients(region *stri
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, ap.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(ap.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

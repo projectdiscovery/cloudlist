@@ -83,7 +83,13 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 	}
 
 	if urlListStr, ok := block.GetMetadata(urls); ok {
-		for _, urlStr := range sliceutil.Dedupe(strings.Split(urlListStr, ",")) {
+		var trimmed []string
+		for _, urlStr := range strings.Split(urlListStr, ",") {
+			if urlStr = strings.TrimSpace(urlStr); urlStr != "" {
+				trimmed = append(trimmed, urlStr)
+			}
+		}
+		for _, urlStr := range sliceutil.Dedupe(trimmed) {
 			if parsedUrl, err := url.Parse(urlStr); err != nil || !np.Validate(parsedUrl.Hostname()) {
 				gologger.Warning().Msgf("Invalid URL: %s\n", redactURL(urlStr))
 				continue
