@@ -2,7 +2,6 @@ package consul
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -27,20 +26,17 @@ func New(options schema.OptionBlock) (*Provider, error) {
 		return nil, &schema.ErrNoSuchKey{Name: consulURL}
 	}
 
-	parsed, err := url.Parse(consulURL)
+	scheme, host, pathPrefix, err := parseAddress(consulURL)
 	if err != nil {
-		return nil, errors.Wrap(err, "could not parse consul URL")
+		return nil, err
 	}
 	config := api.DefaultConfig()
-	// Point the client at consul_url. Without a scheme ("host:8500") the URL
-	// parses with no host, and the value is already the address.
-	config.Address = consulURL
-	if parsed.Host != "" {
-		config.Address = parsed.Host
-	}
-	if parsed.Scheme == "https" {
-		config.Scheme = "https"
-
+	// Set the scheme explicitly so it wins over CONSUL_HTTP_SSL, and keep a
+	// reverse-proxy path prefix the way the consul client expects it.
+	config.Scheme = scheme
+	config.Address = host
+	config.PathPrefix = pathPrefix
+	if scheme == "https" {
 		consulCA, ok := options.GetMetadata(consulCAFile)
 		if !ok {
 			return nil, &schema.ErrNoSuchKey{Name: consulCAFile}
@@ -64,9 +60,9 @@ func New(options schema.OptionBlock) (*Provider, error) {
 		if err != nil {
 			return nil, errors.Wrap(err, "could not create tls consul client")
 		}
-		config.HttpClient.Transport = &http.Transport{
-			TLSClientConfig: consulTLSConfig,
-		}
+		// The client builds its HTTP client from this transport, so set the TLS
+		// settings here instead of on config.HttpClient, which is still nil.
+		config.Transport.TLSClientConfig = consulTLSConfig
 	}
 	if consulHTTPToken, ok := options.GetMetadata(consulHTTPToken); ok && consulHTTPToken != "" {
 		config.Token = consulHTTPToken
@@ -97,6 +93,31 @@ func New(options schema.OptionBlock) (*Provider, error) {
 		services[s] = struct{}{}
 	}
 	return &Provider{id: id, client: conn, services: services}, nil
+}
+
+// parseAddress splits consul_url into the scheme, host[:port] and optional
+// path prefix the consul client is configured with. A value without a scheme
+// ("consul.internal:8500") is treated as http.
+func parseAddress(raw string) (scheme, host, pathPrefix string, err error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", "", "", errors.Wrap(err, "could not parse consul URL")
+	}
+	scheme = strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", errors.Errorf("unsupported consul URL scheme %q", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return "", "", "", errors.New("consul URL has no host")
+	}
+	if p := strings.TrimRight(parsed.EscapedPath(), "/"); p != "" {
+		pathPrefix = p
+	}
+	return scheme, parsed.Host, pathPrefix, nil
 }
 
 const providerName = "consul"

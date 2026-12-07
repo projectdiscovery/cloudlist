@@ -2,12 +2,26 @@ package consul
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
@@ -22,9 +36,69 @@ type catalogEntry struct {
 	ServiceTags    []string
 }
 
-// newCatalogServer serves the catalog endpoints the provider reads. Like
-// Consul, it returns only the instances that carry every requested tag.
-func newCatalogServer(t *testing.T) *httptest.Server {
+// isolateConsulEnv clears every variable the consul client reads so a
+// developer's environment cannot change the result of a test.
+func isolateConsulEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"CONSUL_HTTP_ADDR", "CONSUL_HTTP_TOKEN", "CONSUL_HTTP_TOKEN_FILE",
+		"CONSUL_HTTP_AUTH", "CONSUL_HTTP_SSL", "CONSUL_HTTP_SSL_VERIFY",
+		"CONSUL_CACERT", "CONSUL_CAPATH", "CONSUL_CLIENT_CERT", "CONSUL_CLIENT_KEY",
+		"CONSUL_TLS_SERVER_NAME", "CONSUL_NAMESPACE", "CONSUL_PARTITION",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+// writeSelfSignedCert creates a throwaway certificate for 127.0.0.1, writes it
+// and its key to disk, and returns the paths and the pair for a TLS server.
+func writeSelfSignedCert(t *testing.T) (certFile, keyFile string, pair tls.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "consul.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	dir := t.TempDir()
+	certFile = filepath.Join(dir, "cert.pem")
+	keyFile = filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certFile, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
+	pair, err = tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+	return certFile, keyFile, pair
+}
+
+// catalogServer is a fake consul that records the request paths it received.
+type catalogServer struct {
+	*httptest.Server
+	mu    sync.Mutex
+	paths []string
+}
+
+func (c *catalogServer) requested() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.paths)
+}
+
+// newCatalogServer serves the catalog endpoints the provider reads under the
+// given path prefix, like a reverse proxy would. Like Consul, it returns only
+// the instances that carry every requested tag.
+func newCatalogServer(t *testing.T, tlsPair *tls.Certificate, prefix string) *catalogServer {
 	t.Helper()
 	nodes := []map[string]string{
 		{"Node": "node-1", "Address": "10.0.0.1"},
@@ -59,18 +133,32 @@ func newCatalogServer(t *testing.T) *httptest.Server {
 		}
 		writeJSON(w, matched)
 	})
-	server := httptest.NewServer(mux)
+
+	server := &catalogServer{}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.mu.Lock()
+		server.paths = append(server.paths, r.URL.Path)
+		server.mu.Unlock()
+		if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+		mux.ServeHTTP(w, r)
+	})
+	server.Server = httptest.NewUnstartedServer(handler)
+	if tlsPair != nil {
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{*tlsPair}}
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
 	t.Cleanup(server.Close)
 	return server
 }
 
-func TestResourcesUsesConfiguredURLAndListsEveryInstance(t *testing.T) {
-	t.Setenv("CONSUL_HTTP_ADDR", "")
-	server := newCatalogServer(t)
-
-	provider, err := New(schema.OptionBlock{"consul_url": server.URL + "/", "id": "staging"})
-	require.NoError(t, err)
-
+func requireEveryInstance(t *testing.T, provider *Provider) {
+	t.Helper()
 	resources, err := provider.Resources(context.Background())
 	require.NoError(t, err)
 
@@ -87,9 +175,122 @@ func TestResourcesUsesConfiguredURLAndListsEveryInstance(t *testing.T) {
 	}, got)
 }
 
-func TestNewAcceptsAddressWithoutScheme(t *testing.T) {
-	t.Setenv("CONSUL_HTTP_ADDR", "")
-	provider, err := New(schema.OptionBlock{"consul_url": "consul.internal:8500"})
+func TestResourcesUsesConfiguredURLAndListsEveryInstance(t *testing.T) {
+	isolateConsulEnv(t)
+	server := newCatalogServer(t, nil, "")
+
+	provider, err := New(schema.OptionBlock{"consul_url": server.URL + "/", "id": "staging"})
 	require.NoError(t, err)
-	require.NotNil(t, provider.client)
+
+	requireEveryInstance(t, provider)
+}
+
+func TestNewHonoursConsulURL(t *testing.T) {
+	tests := []struct {
+		name   string
+		tls    bool
+		prefix string
+		url    func(server *catalogServer) string
+		env    map[string]string
+	}{
+		{
+			name: "http url",
+			url:  func(s *catalogServer) string { return s.URL },
+		},
+		{
+			name: "scheme-less host and port",
+			url:  func(s *catalogServer) string { return strings.TrimPrefix(s.URL, "http://") },
+		},
+		{
+			name:   "path prefix behind a reverse proxy",
+			prefix: "/consul",
+			url:    func(s *catalogServer) string { return s.URL + "/consul" },
+		},
+		{
+			name:   "path prefix with trailing slash",
+			prefix: "/team/consul",
+			url:    func(s *catalogServer) string { return s.URL + "/team/consul/" },
+		},
+		{
+			name: "http scheme wins over CONSUL_HTTP_SSL",
+			url:  func(s *catalogServer) string { return s.URL },
+			env:  map[string]string{"CONSUL_HTTP_SSL": "true"},
+		},
+		{
+			name: "address variable does not override consul_url",
+			url:  func(s *catalogServer) string { return s.URL },
+			env:  map[string]string{"CONSUL_HTTP_ADDR": "127.0.0.1:1"},
+		},
+		{
+			name: "https url",
+			tls:  true,
+			url:  func(s *catalogServer) string { return s.URL },
+		},
+		{
+			name:   "https url with path prefix",
+			tls:    true,
+			prefix: "/consul",
+			url:    func(s *catalogServer) string { return s.URL + "/consul" },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConsulEnv(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			var pair *tls.Certificate
+			options := schema.OptionBlock{}
+			if tc.tls {
+				certFile, keyFile, serverPair := writeSelfSignedCert(t)
+				pair = &serverPair
+				options["consul_ca_file"] = certFile
+				options["consul_cert_file"] = certFile
+				options["consul_key_file"] = keyFile
+			}
+			server := newCatalogServer(t, pair, tc.prefix)
+			options["consul_url"] = tc.url(server)
+
+			provider, err := New(options)
+			require.NoError(t, err)
+			requireEveryInstance(t, provider)
+
+			paths := server.requested()
+			require.NotEmpty(t, paths)
+			for _, path := range paths {
+				require.True(t, strings.HasPrefix(path, tc.prefix+"/v1/"), "unexpected path %q", path)
+			}
+		})
+	}
+}
+
+func TestParseAddress(t *testing.T) {
+	tests := []struct {
+		raw                      string
+		scheme, host, pathPrefix string
+	}{
+		{"http://consul.internal:8500", "http", "consul.internal:8500", ""},
+		{"https://consul.internal:8501/", "https", "consul.internal:8501", ""},
+		{"HTTPS://consul.internal", "https", "consul.internal", ""},
+		{"https://gateway.example.com/consul/", "https", "gateway.example.com", "/consul"},
+		{"consul.internal:8500", "http", "consul.internal:8500", ""},
+		{"10.0.0.5:8500", "http", "10.0.0.5:8500", ""},
+		{"localhost", "http", "localhost", ""},
+		{"[::1]:8500", "http", "[::1]:8500", ""},
+		{" gateway.example.com/consul ", "http", "gateway.example.com", "/consul"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.raw, func(t *testing.T) {
+			scheme, host, pathPrefix, err := parseAddress(tc.raw)
+			require.NoError(t, err)
+			require.Equal(t, tc.scheme, scheme)
+			require.Equal(t, tc.host, host)
+			require.Equal(t, tc.pathPrefix, pathPrefix)
+		})
+	}
+
+	for _, raw := range []string{"", "http://", "ftp://consul.internal", "unix:///var/run/consul.sock"} {
+		_, _, _, err := parseAddress(raw)
+		require.Error(t, err, raw)
+	}
 }
