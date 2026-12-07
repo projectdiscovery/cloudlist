@@ -50,19 +50,16 @@ func New(options schema.OptionBlock) (*Provider, error) {
 			return nil, &schema.ErrNoSuchKey{Name: consulKeyFile}
 		}
 
-		consulTLSConfig, err := api.SetupTLSConfig(&api.TLSConfig{
-			Address:            config.Address,
-			CAFile:             consulCA,
-			CertFile:           consulCert,
-			KeyFile:            consulKey,
-			InsecureSkipVerify: true,
-		})
-		if err != nil {
-			return nil, errors.Wrap(err, "could not create tls consul client")
+		// Let the consul client build the transport from its TLS settings so
+		// verification follows the client defaults: certificates and host names
+		// are verified unless CONSUL_HTTP_SSL_VERIFY=false, and
+		// CONSUL_TLS_SERVER_NAME still overrides the server name.
+		config.TLSConfig.CAFile = consulCA
+		config.TLSConfig.CertFile = consulCert
+		config.TLSConfig.KeyFile = consulKey
+		if config.TLSConfig.Address == "" {
+			config.TLSConfig.Address = host
 		}
-		// The client builds its HTTP client from this transport, so set the TLS
-		// settings here instead of on config.HttpClient, which is still nil.
-		config.Transport.TLSClientConfig = consulTLSConfig
 	}
 	if consulHTTPToken, ok := options.GetMetadata(consulHTTPToken); ok && consulHTTPToken != "" {
 		config.Token = consulHTTPToken
@@ -114,7 +111,9 @@ func parseAddress(raw string) (scheme, host, pathPrefix string, err error) {
 	if parsed.Host == "" {
 		return "", "", "", errors.New("consul URL has no host")
 	}
-	if p := strings.TrimRight(parsed.EscapedPath(), "/"); p != "" {
+	// The consul client escapes the prefix when it builds each request, so keep
+	// the decoded path here to avoid encoding it twice.
+	if p := strings.TrimRight(parsed.Path, "/"); p != "" {
 		pathPrefix = p
 	}
 	return scheme, parsed.Host, pathPrefix, nil

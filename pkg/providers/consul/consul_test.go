@@ -212,6 +212,19 @@ func TestNewHonoursConsulURL(t *testing.T) {
 			url:    func(s *catalogServer) string { return s.URL + "/team/consul/" },
 		},
 		{
+			name:   "escaped characters in the path prefix are encoded once",
+			prefix: "/team one/consul",
+			url:    func(s *catalogServer) string { return s.URL + "/team%20one/consul" },
+		},
+		{
+			name: "scheme-less 127.0.0.1 with port",
+			url: func(s *catalogServer) string {
+				host := strings.TrimPrefix(s.URL, "http://")
+				require.True(t, strings.HasPrefix(host, "127.0.0.1:"), host)
+				return host
+			},
+		},
+		{
 			name: "http scheme wins over CONSUL_HTTP_SSL",
 			url:  func(s *catalogServer) string { return s.URL },
 			env:  map[string]string{"CONSUL_HTTP_SSL": "true"},
@@ -278,6 +291,9 @@ func TestParseAddress(t *testing.T) {
 		{"localhost", "http", "localhost", ""},
 		{"[::1]:8500", "http", "[::1]:8500", ""},
 		{" gateway.example.com/consul ", "http", "gateway.example.com", "/consul"},
+		{"http://gateway.example.com/team%20one/consul", "http", "gateway.example.com", "/team one/consul"},
+		{"https://127.0.0.1:18500", "https", "127.0.0.1:18500", ""},
+		{"127.0.0.1:18500", "http", "127.0.0.1:18500", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.raw, func(t *testing.T) {
@@ -292,5 +308,62 @@ func TestParseAddress(t *testing.T) {
 	for _, raw := range []string{"", "http://", "ftp://consul.internal", "unix:///var/run/consul.sock"} {
 		_, _, _, err := parseAddress(raw)
 		require.Error(t, err, raw)
+	}
+}
+
+// TestHTTPSVerifiesServerCertificate checks that the https transport verifies
+// the server certificate against consul_ca_file and the consul client
+// defaults, and that CONSUL_HTTP_SSL_VERIFY=false is the only way to turn
+// verification off.
+func TestHTTPSVerifiesServerCertificate(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       map[string]string
+		trustedCA bool
+		reachable bool
+	}{
+		{name: "trusted CA is accepted", trustedCA: true, reachable: true},
+		{name: "untrusted server certificate is rejected"},
+		{
+			name:      "untrusted server certificate with verification disabled",
+			env:       map[string]string{"CONSUL_HTTP_SSL_VERIFY": "false"},
+			reachable: true,
+		},
+		{
+			name: "verification stays on when CONSUL_HTTP_SSL_VERIFY is true",
+			env:  map[string]string{"CONSUL_HTTP_SSL_VERIFY": "true"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConsulEnv(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			certFile, keyFile, pair := writeSelfSignedCert(t)
+			caFile := certFile
+			if !tc.trustedCA {
+				// a different self-signed certificate: the server's is not trusted
+				caFile, _, _ = writeSelfSignedCert(t)
+			}
+			server := newCatalogServer(t, &pair, "")
+
+			provider, err := New(schema.OptionBlock{
+				"consul_url":       server.URL,
+				"consul_ca_file":   caFile,
+				"consul_cert_file": certFile,
+				"consul_key_file":  keyFile,
+			})
+			require.NoError(t, err)
+
+			if tc.reachable {
+				requireEveryInstance(t, provider)
+				return
+			}
+			resources, err := provider.Resources(context.Background())
+			require.NoError(t, err)
+			require.Empty(t, resources.Items)
+			require.Empty(t, server.requested(), "no request may reach a server with an untrusted certificate")
+		})
 	}
 }
