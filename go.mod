@@ -219,7 +219,7 @@ require (
 	github.com/logrusorgru/aurora/v4 v4.0.0 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/projectdiscovery/fastdialer v0.6.5 // indirect
-	github.com/projectdiscovery/hmap v0.0.106 // indirect
+	github.com/projectdiscovery/hmap v0.0.107 // indirect
 	github.com/projectdiscovery/retryabledns v1.0.121 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.3 // indirect
