@@ -507,8 +507,8 @@ github.com/projectdiscovery/goflags v0.2.3 h1:qy86Exd1Ha8ozOfVod1DqDndJk2iMmp0A7
 github.com/projectdiscovery/goflags v0.2.3/go.mod h1:7nAP1r2Dqgn/rwmOE3EWbZWUCEJKNIhVSBGpuzJAIns=
 github.com/projectdiscovery/gologger v1.1.77 h1:tP8oClqAw8gJfef4JcB33h5j5ip1Ic2fgkjvZ+0t1dU=
 github.com/projectdiscovery/gologger v1.1.77/go.mod h1:BoyPmlBZS01S62cLWXVqy5UI2fQonRwzR5LY97F7HFU=
-github.com/projectdiscovery/hmap v0.0.106 h1:I/y0GXanBFKgZ4fAQVgxvVu554/laiutLt1wFCIOYiE=
-github.com/projectdiscovery/hmap v0.0.106/go.mod h1:exWCP0QApQdTD5igWWnQOi0JW0sbBKY8cptzluVwi24=
+github.com/projectdiscovery/hmap v0.0.107 h1:LFhLsd8uyI8XUqHPLHSCVTwZTGWeKoyFrV2hi42z434=
+github.com/projectdiscovery/hmap v0.0.107/go.mod h1:8OVHdcHTTZUqD+dFt5Ov32Ry4a0ontHQGDgbwFQcko0=
 github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 h1:eR+0HE//Ciyfwy3HC7fjRyKShSJHYoX2Pv7pPshjK/Q=
 github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582/go.mod h1:3G3BRKui7nMuDFAZKR/M2hiOLtaOmyukT20g88qRQjI=
 github.com/projectdiscovery/networkpolicy v0.1.60 h1:ACIFPlLsZxf9s34wAHXTNxynPDhkkee1H/uEQeqBV3U=
