@@ -32,6 +32,12 @@ func New(options schema.OptionBlock) (*Provider, error) {
 		return nil, errors.Wrap(err, "could not parse consul URL")
 	}
 	config := api.DefaultConfig()
+	// Point the client at consul_url. Without a scheme ("host:8500") the URL
+	// parses with no host, and the value is already the address.
+	config.Address = consulURL
+	if parsed.Host != "" {
+		config.Address = parsed.Host
+	}
 	if parsed.Scheme == "https" {
 		config.Scheme = "https"
 
