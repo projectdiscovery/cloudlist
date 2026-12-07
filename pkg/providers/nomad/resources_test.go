@@ -1,0 +1,117 @@
+package nomad
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/nomad/api"
+	"github.com/stretchr/testify/require"
+)
+
+// isolateNomadEnv clears the variables the nomad client reads so a
+// developer's environment cannot change the result of a test.
+func isolateNomadEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"NOMAD_ADDR", "NOMAD_REGION", "NOMAD_NAMESPACE", "NOMAD_TOKEN",
+		"NOMAD_HTTP_AUTH", "NOMAD_CACERT", "NOMAD_CAPATH", "NOMAD_CLIENT_CERT",
+		"NOMAD_CLIENT_KEY", "NOMAD_TLS_SERVER_NAME", "NOMAD_SKIP_VERIFY",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+// fakeNomad serves the endpoints the provider reads. Like a real server it
+// scopes jobs and allocations to the namespace in the query, which is
+// "default" when none is given, and "*" lists jobs from every namespace.
+func fakeNomad(t *testing.T) *httptest.Server {
+	t.Helper()
+	jobs := []api.JobListStub{
+		{ID: "web", Name: "web", Namespace: "default"},
+		{ID: "api", Name: "api", Namespace: "prod"},
+	}
+	allocs := map[string]api.Allocation{
+		"alloc-web": {ID: "alloc-web", Namespace: "default", JobID: "web", NodeID: "node-1"},
+		"alloc-api": {ID: "alloc-api", Namespace: "prod", JobID: "api", NodeID: "node-1"},
+	}
+	ports := map[string]int{"alloc-web": 8080, "alloc-api": 9090}
+
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(v))
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		namespace := r.URL.Query().Get("namespace")
+		if namespace == "" {
+			namespace = "default"
+		}
+		inNamespace := func(ns string) bool { return namespace == "*" || namespace == ns }
+		switch {
+		case r.URL.Path == "/v1/regions":
+			writeJSON(w, []string{"global"})
+		case r.URL.Path == "/v1/nodes":
+			writeJSON(w, []api.NodeListStub{{ID: "node-1", Address: "10.0.0.1"}})
+		case r.URL.Path == "/v1/jobs":
+			var out []api.JobListStub
+			for _, job := range jobs {
+				if inNamespace(job.Namespace) {
+					out = append(out, job)
+				}
+			}
+			writeJSON(w, out)
+		case strings.HasPrefix(r.URL.Path, "/v1/job/") && strings.HasSuffix(r.URL.Path, "/allocations"):
+			jobID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/job/"), "/allocations")
+			out := []api.AllocationListStub{}
+			for _, alloc := range allocs {
+				if alloc.JobID == jobID && namespace == alloc.Namespace {
+					out = append(out, api.AllocationListStub{ID: alloc.ID, Namespace: alloc.Namespace, JobID: alloc.JobID, NodeID: alloc.NodeID})
+				}
+			}
+			writeJSON(w, out)
+		case strings.HasPrefix(r.URL.Path, "/v1/allocation/"):
+			alloc, ok := allocs[strings.TrimPrefix(r.URL.Path, "/v1/allocation/")]
+			if !ok || namespace != alloc.Namespace {
+				http.Error(w, "alloc not found", http.StatusNotFound)
+				return
+			}
+			alloc.AllocatedResources = &api.AllocatedResources{
+				Shared: api.AllocatedSharedResources{
+					Networks: []*api.NetworkResource{{DynamicPorts: []api.Port{{Label: "http", Value: ports[alloc.ID]}}}},
+				},
+			}
+			writeJSON(w, alloc)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestGetResourceListsJobsInEveryNamespace(t *testing.T) {
+	isolateNomadEnv(t)
+	server := fakeNomad(t)
+
+	config := api.DefaultConfig()
+	config.Address = server.URL
+	client, err := api.NewClient(config)
+	require.NoError(t, err)
+
+	provider := &resourceProvider{id: "test", client: client}
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+
+	var services []string
+	for _, item := range resources.Items {
+		if item.Service != "nomad_node" {
+			services = append(services, item.Service+" "+item.PrivateIpv4)
+		}
+	}
+	sort.Strings(services)
+	require.Equal(t, []string{"api 10.0.0.1:9090", "web 10.0.0.1:8080"}, services)
+}

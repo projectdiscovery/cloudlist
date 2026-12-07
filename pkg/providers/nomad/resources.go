@@ -46,17 +46,20 @@ func (d *resourceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 			nodeAddressMap[node.ID] = node.Address
 		}
 
-		jobsList, _, err := jobs.List(queryOpts)
+		// Jobs are scoped to a namespace, and without one the API only
+		// returns the default namespace, so list jobs from all of them.
+		jobsList, _, err := jobs.List(&api.QueryOptions{Region: region, Namespace: api.AllNamespacesNamespace})
 		if err != nil {
 			return nil, errors.Wrap(err, "could not list jobs for nomad region")
 		}
 		for _, job := range jobsList {
-			allocs, _, err := jobs.Allocations(job.ID, false, queryOpts)
+			jobOpts := &api.QueryOptions{Region: region, Namespace: job.Namespace}
+			allocs, _, err := jobs.Allocations(job.ID, false, jobOpts)
 			if err != nil {
 				return nil, errors.Wrap(err, "could not list allocation for nomad job")
 			}
 			for _, alloc := range allocs {
-				allocData, _, err := allocations.Info(alloc.ID, queryOpts)
+				allocData, _, err := allocations.Info(alloc.ID, jobOpts)
 				if err != nil {
 					return nil, errors.Wrap(err, "could not get allocation info for nomad")
 				}
