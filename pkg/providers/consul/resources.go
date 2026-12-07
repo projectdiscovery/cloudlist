@@ -45,8 +45,11 @@ func (d *resourceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 		if err != nil {
 			return nil, fmt.Errorf("could not list consul services for %v: %s", dc, err)
 		}
-		for service, tags := range services {
-			serviceCatalog, _, err := catalog.ServiceMultipleTags(service, tags, &api.QueryOptions{
+		// The tags here are the union over every instance of the service, and a
+		// tag filter keeps only instances that carry all of them, so list each
+		// service without one.
+		for service := range services {
+			serviceCatalog, _, err := catalog.Service(service, "", &api.QueryOptions{
 				Datacenter: dc,
 			})
 			if err != nil {
