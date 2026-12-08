@@ -28,6 +28,7 @@ var ipv4PrivateRanges = []string{
 
 // ipv6PrivateRanges contains the IP ranges marked private in IPv6.
 var ipv6PrivateRanges = []string{
+	"::/128",        // Unspecified address
 	"::1/128",       // Loopback
 	"64:ff9b::/96",  // IPv4/IPv6 translation (RFC 6052)
 	"100::/64",      // Discard prefix (RFC 6666)
@@ -92,6 +93,11 @@ func (v *Validator) Identify(item string) ResourceType {
 		return None
 	}
 	if strings.Contains(item, ":") {
+		// An IPv4-mapped address (::ffff:10.0.0.1) is private when its IPv4
+		// address is.
+		if v4 := parsed.To4(); v4 != nil && v.containsIPv4(v4) {
+			return PrivateIPv6
+		}
 		// Check ipv6 private address list
 		if v.containsIPv6(parsed) {
 			return PrivateIPv6
