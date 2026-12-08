@@ -14,9 +14,10 @@ var Services = []string{"nomad"}
 
 // Provider is a data provider for nomad resources
 type Provider struct {
-	id       string
-	client   *api.Client
-	services schema.ServiceMap
+	id        string
+	client    *api.Client
+	namespace string
+	services  schema.ServiceMap
 }
 
 // New creates a new provider client for nomad resources API
@@ -77,7 +78,7 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	for _, s := range Services {
 		services[s] = struct{}{}
 	}
-	return &Provider{id: id, client: conn, services: services}, nil
+	return &Provider{id: id, client: conn, namespace: config.Namespace, services: services}, nil
 }
 
 const providerName = "nomad"
@@ -110,7 +111,7 @@ const (
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	if p.services.Has("nomad") {
-		provider := &resourceProvider{client: p.client, id: p.id}
+		provider := &resourceProvider{client: p.client, id: p.id, namespace: p.namespace}
 		if resources, err := provider.GetResource(ctx); err == nil {
 			finalResources.Merge(resources)
 		}

@@ -29,7 +29,9 @@ func isolateNomadEnv(t *testing.T) {
 // fakeNomad serves the endpoints the provider reads. Like a real server it
 // scopes jobs and allocations to the namespace in the query, which is
 // "default" when none is given, and "*" lists jobs from every namespace.
-func fakeNomad(t *testing.T) *httptest.Server {
+// Reading jobs in a namespace listed in forbidden returns 403, like a token
+// with list-jobs but not read-job there.
+func fakeNomad(t *testing.T, forbidden ...string) *httptest.Server {
 	t.Helper()
 	jobs := []api.JobListStub{
 		{ID: "web", Name: "web", Namespace: "default"},
@@ -51,6 +53,14 @@ func fakeNomad(t *testing.T) *httptest.Server {
 			namespace = "default"
 		}
 		inNamespace := func(ns string) bool { return namespace == "*" || namespace == ns }
+		isForbidden := func() bool {
+			for _, ns := range forbidden {
+				if namespace == ns {
+					return true
+				}
+			}
+			return false
+		}
 		switch {
 		case r.URL.Path == "/v1/regions":
 			writeJSON(w, []string{"global"})
@@ -65,6 +75,10 @@ func fakeNomad(t *testing.T) *httptest.Server {
 			}
 			writeJSON(w, out)
 		case strings.HasPrefix(r.URL.Path, "/v1/job/") && strings.HasSuffix(r.URL.Path, "/allocations"):
+			if isForbidden() {
+				http.Error(w, "Permission denied", http.StatusForbidden)
+				return
+			}
 			jobID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/job/"), "/allocations")
 			out := []api.AllocationListStub{}
 			for _, alloc := range allocs {
@@ -74,6 +88,10 @@ func fakeNomad(t *testing.T) *httptest.Server {
 			}
 			writeJSON(w, out)
 		case strings.HasPrefix(r.URL.Path, "/v1/allocation/"):
+			if isForbidden() {
+				http.Error(w, "Permission denied", http.StatusForbidden)
+				return
+			}
 			alloc, ok := allocs[strings.TrimPrefix(r.URL.Path, "/v1/allocation/")]
 			if !ok || namespace != alloc.Namespace {
 				http.Error(w, "alloc not found", http.StatusNotFound)
@@ -93,16 +111,16 @@ func fakeNomad(t *testing.T) *httptest.Server {
 	return server
 }
 
-func TestGetResourceListsJobsInEveryNamespace(t *testing.T) {
-	isolateNomadEnv(t)
-	server := fakeNomad(t)
-
+// listServices runs the provider against server and returns the job
+// services it found as "name address", sorted.
+func listServices(t *testing.T, server *httptest.Server, namespace string) []string {
+	t.Helper()
 	config := api.DefaultConfig()
 	config.Address = server.URL
 	client, err := api.NewClient(config)
 	require.NoError(t, err)
 
-	provider := &resourceProvider{id: "test", client: client}
+	provider := &resourceProvider{id: "test", client: client, namespace: namespace}
 	resources, err := provider.GetResource(context.Background())
 	require.NoError(t, err)
 
@@ -113,5 +131,23 @@ func TestGetResourceListsJobsInEveryNamespace(t *testing.T) {
 		}
 	}
 	sort.Strings(services)
+	return services
+}
+
+func TestGetResourceListsJobsInEveryNamespace(t *testing.T) {
+	isolateNomadEnv(t)
+	services := listServices(t, fakeNomad(t), "")
 	require.Equal(t, []string{"api 10.0.0.1:9090", "web 10.0.0.1:8080"}, services)
+}
+
+func TestGetResourceSkipsJobsInUnreadableNamespaces(t *testing.T) {
+	isolateNomadEnv(t)
+	services := listServices(t, fakeNomad(t, "prod"), "")
+	require.Equal(t, []string{"web 10.0.0.1:8080"}, services)
+}
+
+func TestGetResourceUsesConfiguredNamespace(t *testing.T) {
+	isolateNomadEnv(t)
+	services := listServices(t, fakeNomad(t), "prod")
+	require.Equal(t, []string{"api 10.0.0.1:9090"}, services)
 }
