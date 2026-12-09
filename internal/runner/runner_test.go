@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,4 +192,130 @@ func TestProviderConfigRejectsWhitespaceOnlyProvider(t *testing.T) {
 	_, err := r.providerConfig()
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "secret-value", "error must not leak config values")
+}
+
+// A provider that cannot list its assets must be reported at the default log
+// level while the providers after it are still listed. A normal run then
+// fails, but auto-discovery stays best effort and exits 0.
+func TestEnumerateProviderFailure(t *testing.T) {
+	t.Parallel()
+
+	if configPath := os.Getenv("TEST_ENUMERATE_HELPER"); configPath != "" {
+		enumerateHelper(configPath, os.Getenv("TEST_ENUMERATE_AUTO_DISCOVERY") != "")
+	}
+
+	config := writeFailingProviderConfig(t)
+
+	t.Run("failed provider fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, stderr, exitCode := runEnumerateHelper(t, config, false)
+		require.Equal(t, 1, exitCode, stderr)
+		require.Contains(t, stderr, "ERR")
+		require.Contains(t, stderr, "Could not get resources for provider kubernetes stopped")
+		require.Contains(t, stdout, "54.12.34.56", "providers after the failed one must still be listed")
+	})
+
+	t.Run("auto-discovery skips the failed provider", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, stderr, exitCode := runEnumerateHelper(t, config, true)
+		require.Equal(t, 0, exitCode, stderr)
+		require.NotContains(t, stderr, "ERR")
+		require.Contains(t, stderr, "Skipping provider: kubernetes stopped")
+		require.Contains(t, stdout, "54.12.34.56", "providers after the failed one must still be listed")
+	})
+}
+
+// enumerateHelper runs Enumerate in the re-executed test binary, which exits
+// through gologger.Fatal when a provider fails.
+func enumerateHelper(configPath string, autoDiscovery bool) {
+	options := new(Options)
+	options.ProviderConfig = configPath
+	options.AutoDiscovery = autoDiscovery
+
+	runner, err := New(options)
+	if err != nil {
+		os.Exit(2)
+	}
+
+	if autoDiscovery {
+		// auto-discovery ignores the provider config, so load the blocks the
+		// test needs through the same path
+		runner.config, err = readProviderConfig(configPath)
+		if err != nil {
+			os.Exit(2)
+		}
+	}
+
+	runner.Enumerate()
+	os.Exit(0)
+}
+
+func runEnumerateHelper(t *testing.T, config string, autoDiscovery bool) (string, string, int) {
+	t.Helper()
+
+	//nolint:gosec // re-executes the test binary as the helper process
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEnumerateProviderFailure$")
+
+	cmd.Env = append(os.Environ(), "TEST_ENUMERATE_HELPER="+config, "TEST_ENUMERATE_AUTO_DISCOVERY=")
+
+	if autoDiscovery {
+		cmd.Env = append(cmd.Env, "TEST_ENUMERATE_AUTO_DISCOVERY=1")
+	}
+
+	var outBuf, errBuf bytes.Buffer
+
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	err := cmd.Run()
+
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return outBuf.String(), errBuf.String(), exitErr.ExitCode()
+	}
+
+	require.NoError(t, err)
+
+	return outBuf.String(), errBuf.String(), 0
+}
+
+// writeFailingProviderConfig writes a provider config whose first provider
+// initializes but cannot list, followed by one that lists an address. The
+// kubeconfig points at a port that refuses connections.
+func writeFailingProviderConfig(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	state := filepath.Join(dir, "terraform.tfstate")
+	require.NoError(t, os.WriteFile(state, []byte(`{"public_ip": "54.12.34.56"}`), 0o600))
+
+	kubeconfig := filepath.Join(dir, "kubeconfig")
+	require.NoError(t, os.WriteFile(kubeconfig, []byte(`
+apiVersion: v1
+kind: Config
+clusters:
+- name: stopped
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: stopped
+  context:
+    cluster: stopped
+    user: nobody
+current-context: stopped
+users:
+- name: nobody
+  user: {}
+`), 0o600))
+
+	config := filepath.Join(dir, "provider-config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`
+- provider: kubernetes
+  id: stopped
+  kubeconfig_file: `+kubeconfig+`
+- provider: terraform
+  id: tf
+  tf_state_file: `+state+`
+`), 0o600))
+
+	return config
 }
