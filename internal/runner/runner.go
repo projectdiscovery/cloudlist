@@ -62,8 +62,9 @@ func (r *Runner) providerConfig() (schema.Options, error) {
 			item["id"] = ""
 		}
 		// check before the provider filter below: a block with no provider
-		// name would otherwise be dropped silently and never reach the
-		// inventory's own validation
+		// name, or only whitespace, would otherwise be dropped silently and
+		// never reach the inventory's own validation
+		item["provider"] = strings.TrimSpace(item["provider"])
 		if item["provider"] == "" {
 			return nil, fmt.Errorf("provider config block has no provider name: %v", blockKeys(item))
 		}

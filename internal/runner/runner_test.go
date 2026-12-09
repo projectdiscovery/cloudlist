@@ -176,3 +176,18 @@ func TestProviderConfigRejectsBlockWithoutProvider(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "secret-value", "error must not leak config values")
 }
+
+// A whitespace-only provider name must be rejected the same way: it
+// passes a plain empty check but the provider filter drops the block,
+// so the run would finish without reporting the invalid configuration.
+func TestProviderConfigRejectsWhitespaceOnlyProvider(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- id: staging
+  provider: "   "
+  aws_access_key: secret-value
+`, &Options{})
+
+	_, err := r.providerConfig()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret-value", "error must not leak config values")
+}
