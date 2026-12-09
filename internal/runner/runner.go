@@ -133,12 +133,26 @@ func (r *Runner) Enumerate() {
 
 	builder := &bytes.Buffer{}
 	deduplicator := schema.NewResourceDeduplicator()
+
+	var failedProviders int
+
 	for _, provider := range inventory.Providers {
 		gologger.Info().Msgf("Listing assets from provider: %s services: %s id: %s", provider.Name(), strings.Join(provider.Services(), ","), provider.ID())
 
 		instances, err := provider.Resources(context.Background())
 		if err != nil {
-			gologger.Warning().Msgf("Could not get resources for provider %s %s: %s\n", provider.Name(), provider.ID(), err)
+			if r.options.AutoDiscovery {
+				// Discovered providers are best effort, as in newInventory: a
+				// stopped cluster or expired credential must not fail the run.
+				gologger.Info().Msgf("Skipping provider: %s %s: could not get resources: %s", provider.Name(), provider.ID(), err)
+
+				continue
+			}
+
+			gologger.Error().Msgf("Could not get resources for provider %s %s: %s\n", provider.Name(), provider.ID(), err)
+
+			failedProviders++
+
 			continue
 		}
 		var hostsCount, ipCount int
@@ -287,6 +301,11 @@ func (r *Runner) Enumerate() {
 		} else {
 			gologger.Info().Msgf("Found %s for %s (%s)\n", logBuilder.String(), provider.Name(), provider.ID())
 		}
+	}
+	// The remaining providers were listed first so one failure does not hide
+	// their results; the exit status still tells scripts the run was partial.
+	if failedProviders > 0 {
+		gologger.Fatal().Msgf("%d of %d providers could not list assets\n", failedProviders, len(inventory.Providers))
 	}
 }
 
