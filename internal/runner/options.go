@@ -162,19 +162,26 @@ func readProviderConfig(configFile string) (schema.Options, error) {
 	return config, nil
 }
 
-// checkAndCreateProviderConfigFile checks if a provider config file exists,
-// if not creates a default.
+// checkAndCreateProviderConfigFile creates the default provider config when
+// it is the one in use and does not exist yet. Only the default path gets the
+// template; any other -provider-config path is left untouched.
 func checkAndCreateProviderConfigFile(options *Options) {
-	if options.ProviderConfig == "" || !fileutil.FileExists(defaultProviderConfigLocation) {
-		err := os.MkdirAll(filepath.Dir(options.ProviderConfig), configDirPerm)
-		if err != nil {
-			gologger.Warning().Msgf("Could not create default config file: %s\n", err)
-		}
-		if !fileutil.FileExists(defaultProviderConfigLocation) {
-			if writeErr := writeDefaultProviderConfig(defaultProviderConfigLocation); writeErr != nil {
-				gologger.Warning().Msgf("Could not write default output to %s: %s\n", defaultProviderConfigLocation, writeErr)
-			}
-		}
+	if options.ProviderConfig != "" && options.ProviderConfig != defaultProviderConfigLocation {
+		return
+	}
+
+	if fileutil.FileExists(defaultProviderConfigLocation) {
+		return
+	}
+
+	err := os.MkdirAll(filepath.Dir(defaultProviderConfigLocation), configDirPerm)
+	if err != nil {
+		gologger.Warning().Msgf("Could not create default config file: %s\n", err)
+	}
+
+	writeErr := writeDefaultProviderConfig(defaultProviderConfigLocation)
+	if writeErr != nil {
+		gologger.Warning().Msgf("Could not write default output to %s: %s\n", defaultProviderConfigLocation, writeErr)
 	}
 }
 
@@ -189,7 +196,14 @@ func writeDefaultProviderConfig(path string) error {
 	return os.WriteFile(path, []byte(defaultProviderConfigFile), configFilePerm)
 }
 
+// userHomeDir returns $HOME (%USERPROFILE% on Windows), falling back to the
+// account's home directory when it is unset.
 func userHomeDir() string {
+	home, err := os.UserHomeDir()
+	if err == nil {
+		return home
+	}
+
 	usr, err := user.Current()
 	if err != nil {
 		gologger.Fatal().Msgf("Could not get user home directory: %s\n", err)
