@@ -166,16 +166,27 @@ func readProviderConfig(configFile string) (schema.Options, error) {
 // if not creates a default.
 func checkAndCreateProviderConfigFile(options *Options) {
 	if options.ProviderConfig == "" || !fileutil.FileExists(defaultProviderConfigLocation) {
-		err := os.MkdirAll(filepath.Dir(options.ProviderConfig), os.ModePerm)
+		err := os.MkdirAll(filepath.Dir(options.ProviderConfig), configDirPerm)
 		if err != nil {
 			gologger.Warning().Msgf("Could not create default config file: %s\n", err)
 		}
 		if !fileutil.FileExists(defaultProviderConfigLocation) {
-			if writeErr := os.WriteFile(defaultProviderConfigLocation, []byte(defaultProviderConfigFile), os.ModePerm); writeErr != nil {
+			if writeErr := writeDefaultProviderConfig(defaultProviderConfigLocation); writeErr != nil {
 				gologger.Warning().Msgf("Could not write default output to %s: %s\n", defaultProviderConfigLocation, writeErr)
 			}
 		}
 	}
+}
+
+const (
+	// The provider config holds cloud API keys, so only its owner may use it.
+	configFilePerm os.FileMode = 0o600
+	configDirPerm  os.FileMode = 0o700
+)
+
+// writeDefaultProviderConfig writes the commented default config to path.
+func writeDefaultProviderConfig(path string) error {
+	return os.WriteFile(path, []byte(defaultProviderConfigFile), configFilePerm)
 }
 
 func userHomeDir() string {

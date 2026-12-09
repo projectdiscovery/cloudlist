@@ -33,3 +33,23 @@ func TestValidateIdentify(t *testing.T) {
 		require.Equal(t, test.resource, resource, "could not get correct resource for %s", test.item)
 	}
 }
+
+func TestIdentifyIPv6SpecialAddressesAreNotPublic(t *testing.T) {
+	v, err := NewValidator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string]ResourceType{
+		"::ffff:10.0.0.1":    PrivateIPv6,
+		"::ffff:127.0.0.1":   PrivateIPv6,
+		"::ffff:192.168.1.5": PrivateIPv6,
+		"::":                 PrivateIPv6,
+		"::ffff:8.8.8.8":     PublicIPv6,
+		"2606:4700::1111":    PublicIPv6,
+	}
+	for ip, want := range tests {
+		if got := v.Identify(ip); got != want {
+			t.Errorf("Identify(%q) = %v, want %v", ip, got, want)
+		}
+	}
+}
