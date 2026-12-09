@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/nomad/api"
+	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,4 +151,54 @@ func TestGetResourceUsesConfiguredNamespace(t *testing.T) {
 	isolateNomadEnv(t)
 	services := listServices(t, fakeNomad(t), "prod")
 	require.Equal(t, []string{"api 10.0.0.1:9090"}, services)
+}
+
+func TestNewProviderReadsNomadNamespaceEnv(t *testing.T) {
+	isolateNomadEnv(t)
+	server := fakeNomad(t)
+	t.Setenv("NOMAD_NAMESPACE", "prod")
+
+	provider, err := New(schema.OptionBlock{"nomad_url": server.URL, "id": "test"})
+	require.NoError(t, err)
+
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+
+	var services []string
+	for _, item := range resources.Items {
+		if item.Service != "nomad_node" {
+			services = append(services, item.Service+" "+item.PrivateIpv4)
+		}
+	}
+	sort.Strings(services)
+	require.Equal(t, []string{"api 10.0.0.1:9090"}, services)
+}
+
+func TestGetResourceSkipsUnreadableAllocationInfo(t *testing.T) {
+	isolateNomadEnv(t)
+	base := fakeNomad(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/allocation/alloc-api" {
+			http.Error(w, "Permission denied", http.StatusForbidden)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, base.URL+r.URL.RequestURI(), nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		var payload any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+		require.NoError(t, json.NewEncoder(w).Encode(payload))
+	}))
+	t.Cleanup(server.Close)
+
+	services := listServices(t, server, "")
+	require.Equal(t, []string{"web 10.0.0.1:8080"}, services)
 }
