@@ -32,26 +32,13 @@ func (p *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 
 		for _, server := range s {
 			for _, a := range server.Addresses {
-				// Addresses values are normally arrays, but a malformed
-				// response must not panic the whole listing.
-				networkAddresses, ok := a.([]interface{})
-				if !ok {
-					continue
-				}
-				for _, networkAddress := range networkAddresses {
-					address, ok := networkAddress.(map[string]interface{})
-					if !ok {
-						continue
-					}
+				for _, networkAddresses := range a.([]interface{}) {
+					address := networkAddresses.(map[string]interface{})
 					if address["OS-EXT-IPS:type"] == "floating" {
-						addr, ok := address["addr"].(string)
-						if !ok {
-							continue
-						}
 						list.Append(&schema.Resource{
 							Provider:    providerName,
 							ID:          p.id,
-							PrivateIpv4: addr,
+							PrivateIpv4: address["addr"].(string),
 							Service:     p.name(),
 						})
 					}
