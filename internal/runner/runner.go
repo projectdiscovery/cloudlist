@@ -3,7 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +52,7 @@ func New(options *Options) (*Runner, error) {
 // -exclude-service flags override the blocks when given; otherwise every block
 // keeps its own services and exclude_services, so one provider's filter does
 // not leak into another provider that has a service with the same name.
-func (r *Runner) providerConfig() schema.Options {
+func (r *Runner) providerConfig() (schema.Options, error) {
 	finalConfig := schema.Options{}
 	for _, item := range r.config {
 		if item == nil {
@@ -58,6 +60,12 @@ func (r *Runner) providerConfig() schema.Options {
 		}
 		if _, ok := item["id"]; !ok {
 			item["id"] = ""
+		}
+		// check before the provider filter below: a block with no provider
+		// name would otherwise be dropped silently and never reach the
+		// inventory's own validation
+		if item["provider"] == "" {
+			return nil, fmt.Errorf("provider config block has no provider name: %v", blockKeys(item))
 		}
 		if len(r.options.Services) > 0 {
 			item["services"] = strings.Join(r.options.Services, ",")
@@ -82,12 +90,26 @@ func (r *Runner) providerConfig() schema.Options {
 			finalConfig = append(finalConfig, item)
 		}
 	}
-	return finalConfig
+	return finalConfig, nil
+}
+
+// blockKeys returns the sorted keys of a block, never its values, which can
+// be credentials.
+func blockKeys(block schema.OptionBlock) []string {
+	keys := make([]string, 0, len(block))
+	for k := range block {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Enumerate performs the cloudlist enumeration process
 func (r *Runner) Enumerate() {
-	finalConfig := r.providerConfig()
+	finalConfig, err := r.providerConfig()
+	if err != nil {
+		gologger.Fatal().Msgf("Invalid provider config: %s\n", err)
+	}
 
 	inventory, err := r.newInventory(finalConfig)
 	if err != nil {

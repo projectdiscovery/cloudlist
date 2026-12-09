@@ -122,7 +122,8 @@ func TestProviderConfigKeepsServicesPerProvider(t *testing.T) {
   id: cf
 `, &Options{})
 
-	blocks := r.providerConfig()
+	blocks, err := r.providerConfig()
+	require.NoError(t, err)
 	require.Len(t, blocks, 2)
 	require.Equal(t, "dns", blocks[0]["exclude_services"])
 	require.NotContains(t, blocks[1], "exclude_services", "cloudflare must not inherit azure's exclude")
@@ -138,7 +139,8 @@ func TestProviderConfigServicesFromConfigAreNotShared(t *testing.T) {
   id: g
 `, &Options{})
 
-	blocks := r.providerConfig()
+	blocks, err := r.providerConfig()
+	require.NoError(t, err)
 	require.Equal(t, "ec2", blocks[0]["services"])
 	require.NotContains(t, blocks[1], "services")
 }
@@ -153,8 +155,24 @@ func TestProviderConfigFlagsOverrideEveryBlock(t *testing.T) {
   id: cf
 `, &Options{Services: []string{"dns"}, ExcludeServices: []string{"storage"}})
 
-	for _, block := range r.providerConfig() {
+	blocks, err := r.providerConfig()
+	require.NoError(t, err)
+	for _, block := range blocks {
 		require.Equal(t, "dns", block["services"])
 		require.Equal(t, "storage", block["exclude_services"])
 	}
+}
+
+// A block with no provider key must fail loudly at the runner level: with
+// default providers enabled the filter would otherwise drop the block
+// silently and the inventory never sees it.
+func TestProviderConfigRejectsBlockWithoutProvider(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- id: staging
+  aws_access_key: secret-value
+`, &Options{})
+
+	_, err := r.providerConfig()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret-value", "error must not leak config values")
 }
