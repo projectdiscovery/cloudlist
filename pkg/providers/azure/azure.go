@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armsubscriptions"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/gologger"
@@ -30,6 +31,11 @@ type Provider struct {
 	Credential       azcore.TokenCredential // Track 2: replaced autorest.Authorizer
 	services         schema.ServiceMap
 	extendedMetadata bool
+	// selectedSubscription is the subscription_id of the config, the only
+	// subscription discovery reads when it is set.
+	selectedSubscription string
+	// clientOptions is nil outside tests, which point it at a fake ARM endpoint.
+	clientOptions *arm.ClientOptions
 }
 
 // New creates a new provider client for Azure API using Track 2 SDK
@@ -60,6 +66,7 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	// If a specific subscription was provided, use only that one
 	if hasSpecificSub && specifiedSubID != "" {
 		provider.SubscriptionIDs = []string{specifiedSubID}
+		provider.selectedSubscription = specifiedSubID
 		return provider, nil
 	}
 
@@ -303,9 +310,38 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 // Verify checks if the provider is valid using simple API call with Track 2 SDK
 func (p *Provider) Verify(ctx context.Context) error {
 	// Simple verification: try to create a subscriptions client and ensure at least one subscription exists
-	subsClient, err := armsubscriptions.NewClient(p.Credential, nil)
+	subsClient, err := armsubscriptions.NewClient(p.Credential, p.clientOptions)
 	if err != nil {
 		return fmt.Errorf("failed to create subscriptions client: %w", err)
+	}
+
+	// Discovery reads only the selected subscription when one is set. A role
+	// that reads resources without the subscription itself still lists it,
+	// so a listed subscription passes too.
+	if p.selectedSubscription != "" {
+		_, err := subsClient.Get(ctx, p.selectedSubscription, nil)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		pager := subsClient.NewListPager(nil)
+		for pager.More() {
+			page, listErr := pager.NextPage(ctx)
+			if listErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("failed to verify Azure subscription: %w", listErr)
+			}
+			for _, sub := range page.Value {
+				if sub.SubscriptionID != nil && *sub.SubscriptionID == p.selectedSubscription {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("failed to verify Azure subscription: %w", err)
 	}
 
 	pager := subsClient.NewListPager(nil)

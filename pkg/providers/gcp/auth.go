@@ -151,7 +151,7 @@ func validateShortLivedConfig(useShortLived bool, targetServiceAccount, tokenLif
 	return nil
 }
 
-func register(ctx context.Context, serviceAccountKey []byte) (option.ClientOption, error) {
+func register(ctx context.Context, serviceAccountKey []byte) (option.ClientOption, oauth2.TokenSource, error) {
 	return registerWithOptions(ctx, serviceAccountKey, false, "", "", "3600s")
 }
 
@@ -163,10 +163,10 @@ func registerWithOptions(
 	targetServiceAccount string,
 	sourceCredentialsPath string,
 	tokenLifetime string,
-) (option.ClientOption, error) {
+) (option.ClientOption, oauth2.TokenSource, error) {
 	// Validate configuration first
 	if err := validateShortLivedConfig(useShortLived, targetServiceAccount, tokenLifetime); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Step 1: Obtain source credentials
@@ -178,25 +178,27 @@ func registerWithOptions(
 		gologger.Debug().Msgf("Loading source credentials from: %s", sourceCredentialsPath)
 		sourceKeyData, err := os.ReadFile(sourceCredentialsPath)
 		if err != nil {
-			return nil, errkit.Wrap(err, "failed to read source credentials file")
+			return nil, nil, errkit.Wrap(err, "failed to read source credentials file")
 		}
+		//nolint:staticcheck // SA1019: the file comes from the user's own config; any credential type is accepted.
 		sourceCreds, err = google.CredentialsFromJSON(ctx, sourceKeyData, scope)
 		if err != nil {
-			return nil, errkit.Wrap(err, "failed to parse source credentials")
+			return nil, nil, errkit.Wrap(err, "failed to parse source credentials")
 		}
 	} else if len(serviceAccountKey) > 0 {
 		// Use service account key from config
 		gologger.Debug().Msgf("Using service account key from configuration")
+		//nolint:staticcheck // SA1019: the key comes from the user's own config; any credential type is accepted.
 		sourceCreds, err = google.CredentialsFromJSON(ctx, serviceAccountKey, scope)
 		if err != nil {
-			return nil, errkit.Wrap(err, "failed to parse specified GCP service account key")
+			return nil, nil, errkit.Wrap(err, "failed to parse specified GCP service account key")
 		}
 	} else {
 		// Fall back to Application Default Credentials (ADC)
 		gologger.Debug().Msgf("Using Application Default Credentials (ADC)")
 		sourceCreds, err = google.FindDefaultCredentials(ctx, scope)
 		if err != nil {
-			return nil, errkit.Wrap(err, "failed to find default google credentials")
+			return nil, nil, errkit.Wrap(err, "failed to find default google credentials")
 		}
 	}
 
@@ -219,7 +221,7 @@ func registerWithOptions(
 		// Test token generation immediately to catch configuration errors early
 		_, err := finalTokenSource.Token()
 		if err != nil {
-			return nil, errkit.Wrap(err, "failed to generate initial short-lived token")
+			return nil, nil, errkit.Wrap(err, "failed to generate initial short-lived token")
 		}
 
 		gologger.Info().Msgf("Successfully configured short-lived credentials (lifetime: %s)", tokenLifetime)
@@ -237,7 +239,7 @@ func registerWithOptions(
 		// If the plugin is already registered, it's safe to ignore the error
 		// This happens when multiple GCP providers are configured
 		if !strings.Contains(err.Error(), "was registered twice") {
-			return nil, errkit.Wrap(err, "failed to register GKE auth provider plugin")
+			return nil, nil, errkit.Wrap(err, "failed to register GKE auth provider plugin")
 		}
 		gologger.Debug().Msgf("GKE auth provider plugin already registered, reusing existing registration")
 	}
@@ -245,9 +247,9 @@ func registerWithOptions(
 	// Step 4: Return appropriate client option
 	if useShortLived {
 		// For short-lived tokens, return token source directly
-		return option.WithTokenSource(finalTokenSource), nil
+		return option.WithTokenSource(finalTokenSource), finalTokenSource, nil
 	} else {
 		// For traditional auth, return credentials object
-		return option.WithCredentials(sourceCreds), nil
+		return option.WithCredentials(sourceCreds), finalTokenSource, nil
 	}
 }

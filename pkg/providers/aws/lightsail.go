@@ -215,7 +215,7 @@ func (l *lightsailProvider) getLightsailClients(region *string) []*lightsail.Lig
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, l.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(l.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

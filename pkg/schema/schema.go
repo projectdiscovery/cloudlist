@@ -35,6 +35,27 @@ type VerifiableProvider interface {
 	Verify(ctx context.Context) error
 }
 
+// MemberVerifier is a Provider that spans several members (AWS accounts in an
+// organization, GCP projects) and can report access to each one.
+type MemberVerifier interface {
+	Provider
+	// VerifyMembers checks that each member can be read, with the same rule
+	// the provider's Verify uses for the connection. It returns no members
+	// when the provider has none, and an error only when no member could be
+	// checked at all.
+	VerifyMembers(ctx context.Context) ([]MemberAccess, error)
+}
+
+// MemberAccess is the result of checking one member.
+type MemberAccess struct {
+	// ID is the member's ID: an AWS account ID or a GCP project ID.
+	ID string
+	// Name is the member's display name, when the provider knows it.
+	Name string
+	// Err is why the member could not be read; nil when it could.
+	Err error
+}
+
 // Resources is a container of multiple resource returned from providers
 type Resources struct {
 	Items        []*Resource
@@ -238,6 +259,35 @@ func (o Options) collectListValues(key string) []string {
 	return values
 }
 
+// optionText holds the text of a yaml scalar or of each item of a yaml list.
+type optionText []string
+
+func (o *optionText) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var list []string
+	if err := unmarshal(&list); err == nil {
+		*o = list
+		return nil
+	}
+	var single string
+	if err := unmarshal(&single); err != nil {
+		return err
+	}
+	*o = []string{single}
+	return nil
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // OptionBlock is a single option on which operation is possible
 type OptionBlock map[string]string
 
@@ -247,50 +297,97 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	if err := unmarshal(&rawMap); err != nil {
 		return err
 	}
+	// Read the same values as text too: yaml.v2 resolves an unquoted
+	// 012345670123 as an octal number, which changes the account id.
+	// Decoding into strings keeps the text as written.
+	var textMap map[string]optionText
+	_ = unmarshal(&textMap)
 	// Initialize the OptionBlock
 	*ob = make(OptionBlock)
 	// Convert raw map to OptionBlock and handle special cases
 	for key, value := range rawMap {
 		switch key {
-		case "account_ids", "exclude_account_ids", "urls", "services", "exclude_services", "project_ids", "exclude_project_ids":
-			if valueArr, ok := value.([]interface{}); ok {
-				var strArr []string
-				for _, v := range valueArr {
-					switch v := v.(type) {
-					case string:
-						strArr = append(strArr, v)
-					case int:
-						if key == "account_ids" || key == "exclude_account_ids" {
-							strArr = append(strArr, fmt.Sprintf("%012d", v))
-						} else {
-							strArr = append(strArr, fmt.Sprint(v))
-						}
-					case float64:
-						if key == "account_ids" || key == "exclude_account_ids" {
-							strArr = append(strArr, fmt.Sprintf("%012.0f", v))
-						} else {
-							strArr = append(strArr, fmt.Sprint(v))
-						}
-					default:
-						return fmt.Errorf("unsupported type %T in %s", v, key)
-					}
-				}
-				(*ob)[key] = strings.Join(strArr, ",")
+		case "account_ids", "exclude_account_ids", "organizational_unit_ids", "urls", "services", "exclude_services", "project_ids", "exclude_project_ids":
+			if value == nil {
+				continue
 			}
+			// accept a yaml list as well as a single value (which may itself
+			// be comma separated), instead of silently dropping it
+			values, ok := value.([]interface{})
+			if !ok {
+				values = []interface{}{value}
+			}
+			texts := textMap[key]
+			var strArr []string
+			for i, v := range values {
+				text := ""
+				if len(texts) == len(values) {
+					text = texts[i]
+				}
+				str, err := optionListItem(key, v, text)
+				if err != nil {
+					return err
+				}
+				strArr = append(strArr, str)
+			}
+			(*ob)[key] = strings.Join(strArr, ",")
 		case "headers":
-			if valueMap, ok := value.(map[interface{}]interface{}); ok {
-				var strArr []string
-				for k, v := range valueMap {
-					strArr = append(strArr, fmt.Sprintf("%s: %s", k, v))
-				}
-				(*ob)[key] = strings.Join(strArr, ",")
+			if value == nil {
+				continue
 			}
+			valueMap, ok := value.(map[interface{}]interface{})
+			if !ok {
+				return fmt.Errorf("unsupported type %T in %s, expected a map", value, key)
+			}
+			var strArr []string
+			for k, v := range valueMap {
+				strArr = append(strArr, fmt.Sprintf("%s: %s", k, v))
+			}
+			(*ob)[key] = strings.Join(strArr, ",")
 		default:
 			(*ob)[key] = fmt.Sprint(value)
 		}
 	}
 	return nil
 }
+
+// optionListItem converts a single yaml value of a list-type option to a string.
+// Numeric account ids are zero padded to the 12 digits of an AWS account id.
+func optionListItem(key string, v interface{}, text string) (string, error) {
+	isAccountID := key == "account_ids" || key == "exclude_account_ids"
+	if _, isString := v.(string); isAccountID && !isString && isDigits(text) {
+		// keep the digits as written, only restore the padding
+		if len(text) < 12 {
+			text = strings.Repeat("0", 12-len(text)) + text
+		}
+		return text, nil
+	}
+	switch v := v.(type) {
+	case string:
+		return v, nil
+	case int:
+		if isAccountID {
+			return fmt.Sprintf("%012d", v), nil
+		}
+		return fmt.Sprint(v), nil
+	case int64:
+		if isAccountID {
+			return fmt.Sprintf("%012d", v), nil
+		}
+		return fmt.Sprint(v), nil
+	case float64:
+		if isAccountID {
+			return fmt.Sprintf("%012.0f", v), nil
+		}
+		return fmt.Sprint(v), nil
+	}
+	return "", fmt.Errorf("unsupported type %T in %s", v, key)
+}
+
+// LiteralValues is an option block key. When it is "true", GetMetadata returns
+// every value as written and never reads a $NAME value from the environment.
+// A service that runs option blocks written by other people sets it.
+const LiteralValues = "literal_values"
 
 // GetMetadata returns the value for a key if it exists.
 func (o OptionBlock) GetMetadata(key string) (string, bool) {
@@ -299,7 +396,7 @@ func (o OptionBlock) GetMetadata(key string) (string, bool) {
 		return "", false
 	}
 	// if data starts with $, treat it as an env var
-	if data[0] == '$' {
+	if data[0] == '$' && o[LiteralValues] != "true" {
 		envData := os.Getenv(data[1:])
 		if envData != "" {
 			return envData, true

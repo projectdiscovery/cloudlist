@@ -3,6 +3,7 @@ package gcp
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	assetpb "cloud.google.com/go/asset/apiv1/assetpb"
@@ -60,7 +61,9 @@ func (p *OrganizationProvider) parseAssetToResource(asset *assetpb.Asset) *schem
 
 	case "run.googleapis.com/Service":
 		resource.Service = "cloud-run"
-		resource.DNSName = getNestedStringField(data, "status", "url")
+		// status.url is a full URL; keep the bare hostname like the
+		// per-project cloud run provider does
+		resource.DNSName = hostnameFromURL(getNestedStringField(data, "status", "url"))
 
 	case "cloudfunctions.googleapis.com/CloudFunction":
 		resource.Service = "cloud-function"
@@ -501,4 +504,15 @@ func parseDNSAssetName(assetName string) (project, zone, recordName, recordType 
 	}
 
 	return "", "", "", "", errkit.New("unexpected DNS asset name format")
+}
+
+// hostnameFromURL returns the host part of rawURL, or rawURL unchanged when
+// it does not parse as a URL (for example it is already a bare hostname).
+func hostnameFromURL(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil {
+		if host := parsed.Hostname(); host != "" {
+			return host
+		}
+	}
+	return rawURL
 }

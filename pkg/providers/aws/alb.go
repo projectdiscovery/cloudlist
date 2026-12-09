@@ -164,10 +164,10 @@ func (ep *elbV2Provider) getLoadBalancers(albClient *elbv2.ELBV2) ([]*elbv2.Load
 			return nil, err
 		}
 		loadBalancers = append(loadBalancers, lbOutput.LoadBalancers...)
-		if aws.StringValue(req.Marker) == "" {
+		if aws.StringValue(lbOutput.NextMarker) == "" {
 			break
 		}
-		req.SetMarker(aws.StringValue(req.Marker))
+		req.SetMarker(aws.StringValue(lbOutput.NextMarker))
 	}
 	return loadBalancers, nil
 }
@@ -190,7 +190,7 @@ func (ep *elbV2Provider) getElbV2AndEc2Clients(region *string) ([]*elbv2.ELBV2, 
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, ep.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(ep.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

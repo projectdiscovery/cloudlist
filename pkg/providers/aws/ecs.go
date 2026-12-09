@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/ecs"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 )
 
 // ecsProvider is a provider for aws ecs API
@@ -34,6 +35,7 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range ep.regions.Regions {
 		ecsClients, ec2Clients := ep.getEcsAndEc2Clients(region.RegionName)
@@ -49,17 +51,26 @@ func (ep *ecsProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 						mu.Unlock()
 					}
 				}()
-				if resources, err := ep.listECSResources(ecsClient, ec2Client); err == nil {
-					mu.Lock()
+				resources, err := ep.listECSResources(ecsClient, ec2Client)
+				mu.Lock()
+				defer mu.Unlock()
+				if resources != nil {
 					list.Merge(resources)
-					mu.Unlock()
+				}
+				if err != nil {
+					errs = append(errs, err)
+				} else {
+					succeeded++
 				}
 			}(ecsClients[index], ec2Clients[index])
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("ecs: all workers failed: %v", errs)
+	}
+	if len(errs) > 0 {
+		gologger.Warning().Msgf("[aws] ecs: returning partial results, %d worker(s) failed: %v", len(errs), errs)
 	}
 	return list, nil
 }
@@ -72,7 +83,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 	for {
 		clustersOutput, err := ecsClient.ListClusters(req)
 		if err != nil {
-			return nil, err
+			return list, err
 		}
 
 		for _, clusterArn := range clustersOutput.ClusterArns {
@@ -83,7 +94,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 			for {
 				servicesOutput, err := ecsClient.ListServices(listServicesInputReq)
 				if err != nil {
-					return nil, errors.Wrap(err, "could not list ECS services")
+					return list, errors.Wrap(err, "could not list ECS services")
 				}
 
 				for _, serviceArn := range servicesOutput.ServiceArns {
@@ -96,7 +107,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 					for {
 						tasksOutput, err := ecsClient.ListTasks(listTasksInputReq)
 						if err != nil {
-							return nil, errors.Wrap(err, "could not list tasks")
+							return list, errors.Wrap(err, "could not list tasks")
 						}
 						if len(tasksOutput.TaskArns) == 0 {
 							break
@@ -108,7 +119,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 
 						describeTasksOutput, err := ecsClient.DescribeTasks(describeTasksInput)
 						if err != nil {
-							return nil, errors.Wrap(err, "could not describe tasks")
+							return list, errors.Wrap(err, "could not describe tasks")
 						}
 
 						for _, task := range describeTasksOutput.Tasks {
@@ -126,7 +137,7 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 
 								describeContainerInstancesOutput, err := ecsClient.DescribeContainerInstances(describeContainerInstancesInput)
 								if err != nil {
-									return nil, errors.Wrap(err, "could not describe container instances")
+									return list, errors.Wrap(err, "could not describe container instances")
 								}
 
 								for _, containerInstance := range describeContainerInstancesOutput.ContainerInstances {
@@ -181,10 +192,10 @@ func (ep *ecsProvider) listECSResources(ecsClient *ecs.ECS, ec2Client *ec2.EC2) 
 							}
 						}
 
-						if aws.StringValue(listTasksInputReq.NextToken) == "" {
+						if aws.StringValue(tasksOutput.NextToken) == "" {
 							break
 						}
-						listTasksInputReq.SetNextToken(*listTasksInputReq.NextToken)
+						listTasksInputReq.SetNextToken(aws.StringValue(tasksOutput.NextToken))
 					}
 				}
 
@@ -220,7 +231,7 @@ func (ep *ecsProvider) getEcsAndEc2Clients(region *string) ([]*ecs.ECS, []*ec2.E
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, ep.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(ep.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

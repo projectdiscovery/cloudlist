@@ -175,3 +175,76 @@ func TestOptionBlockScalarFallback(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "PDScannerRole", value)
 }
+
+func TestOptionBlockListKeysAcceptSingleValues(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		key  string
+		want string
+	}{
+		{"single service", "services: ec2", "services", "ec2"},
+		{"comma separated services", `services: "ec2, s3"`, "services", "ec2, s3"},
+		{"single exclude", "exclude_services: ec2", "exclude_services", "ec2"},
+		{"single account id", "account_ids: 123456789012", "account_ids", "123456789012"},
+		{"short account id is padded", "account_ids: 1234", "account_ids", "000000001234"},
+		{"single exclude account id", "exclude_account_ids: 123456789012", "exclude_account_ids", "123456789012"},
+		{"single url", "urls: https://a.example", "urls", "https://a.example"},
+		{"single project", "project_ids: alpha", "project_ids", "alpha"},
+		{"list still works", "services: [ec2, s3]", "services", "ec2,s3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var options Options
+			require.NoError(t, yaml.Unmarshal([]byte("- provider: aws\n  "+tt.yaml+"\n"), &options))
+			require.Len(t, options, 1)
+			got, ok := options[0].GetMetadata(tt.key)
+			require.True(t, ok, "option was dropped")
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestOptionBlockRejectsUnsupportedListValue(t *testing.T) {
+	var options Options
+	err := yaml.Unmarshal([]byte("- provider: aws\n  services:\n    nested: value\n"), &options)
+	require.Error(t, err)
+
+	err = yaml.Unmarshal([]byte("- provider: aws\n  headers: not-a-map\n"), &options)
+	require.Error(t, err)
+}
+
+func TestOptionBlockKeepsOctalLookingAccountIDs(t *testing.T) {
+	data := `
+- provider: aws
+  account_ids: 012345670123
+  exclude_account_ids:
+    - 012345670124
+    - 123456789012
+`
+	var options Options
+	err := yaml.Unmarshal([]byte(data), &options)
+	require.NoError(t, err)
+	require.Len(t, options, 1)
+
+	value, ok := options[0].GetMetadata("account_ids")
+	require.True(t, ok)
+	require.Equal(t, "012345670123", value)
+
+	value, ok = options[0].GetMetadata("exclude_account_ids")
+	require.True(t, ok)
+	require.Equal(t, "012345670124,123456789012", value)
+}
+
+func TestGetMetadataLiteralValues(t *testing.T) {
+	t.Setenv("CLOUDLIST_LITERAL_TEST", "from-env")
+	block := OptionBlock{"token": "$CLOUDLIST_LITERAL_TEST"}
+	value, ok := block.GetMetadata("token")
+	require.True(t, ok)
+	require.Equal(t, "from-env", value)
+
+	block[LiteralValues] = "true"
+	value, ok = block.GetMetadata("token")
+	require.True(t, ok)
+	require.Equal(t, "$CLOUDLIST_LITERAL_TEST", value)
+}

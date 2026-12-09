@@ -176,7 +176,7 @@ func (cp *cloudfrontProvider) getCloudfrontClients() []*cloudfront.CloudFront {
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, cp.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(cp.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      aws.String("us-east-1"),
 			Credentials: creds,
 		})

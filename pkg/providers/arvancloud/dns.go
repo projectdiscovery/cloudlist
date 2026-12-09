@@ -42,25 +42,27 @@ func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error
 			}
 
 			for _, record := range arrayRecord.GetValue() {
-				if v, ok := record.(map[string]interface{}); ok {
-					resource := &schema.Resource{
-						Public:   true,
-						Provider: providerName,
-						DNSName:  fmt.Sprintf("%s.%s", arrayRecord.GetName(), domain.GetName()),
-						ID:       d.id,
-						Service:  d.name(),
-					}
-
-					if arrayRecord.GetType() == "a" {
-						resource.PublicIPv4 = v["ip"].(string)
-					} else {
-						resource.PublicIPv6 = v["ip"].(string)
-					}
-
-					list.Append(resource)
-				} else {
-					return nil, errors.Wrap(err, fmt.Sprintf("could not get ip for `%s` record", arrayRecord.GetName()))
+				v, ok := record.(map[string]interface{})
+				if !ok {
+					continue
 				}
+				ip, ok := v["ip"].(string)
+				if !ok || ip == "" {
+					continue
+				}
+				resource := &schema.Resource{
+					Public:   true,
+					Provider: providerName,
+					DNSName:  fmt.Sprintf("%s.%s", arrayRecord.GetName(), domain.GetName()),
+					ID:       d.id,
+					Service:  d.name(),
+				}
+				if arrayRecord.GetType() == "a" {
+					resource.PublicIPv4 = ip
+				} else {
+					resource.PublicIPv6 = ip
+				}
+				list.Append(resource)
 			}
 
 			// It's for normal records with one value

@@ -1,12 +1,43 @@
 package runner
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWriteOutputReportsWriteFailure(t *testing.T) {
+	if helper := os.Getenv("TEST_WRITE_OUTPUT_HELPER"); helper != "" {
+		file, err := os.CreateTemp("", "cloudlist-output")
+		if err != nil {
+			os.Exit(2)
+		}
+		_ = file.Close()
+		if helper == "bytes" {
+			writeOutputBytes(file, []byte("data\n"))
+		} else {
+			writeOutputString(file, "data\n")
+		}
+		os.Exit(0)
+	}
+
+	for _, helper := range []string{"string", "bytes"} {
+		cmd := exec.Command(os.Args[0], "-test.run=TestWriteOutputReportsWriteFailure")
+		cmd.Env = append(os.Environ(), "TEST_WRITE_OUTPUT_HELPER="+helper)
+		err := cmd.Run()
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("%s: write failure did not exit non-zero: %v", helper, err)
+		}
+		if exitErr.ExitCode() != 1 {
+			t.Fatalf("%s: expected exit status 1, got %d", helper, exitErr.ExitCode())
+		}
+	}
+}
 
 func TestSanitizePrivateIPs(t *testing.T) {
 	resource := &schema.Resource{
@@ -68,4 +99,62 @@ func TestNewWithAutoDiscoveryIgnoresProviderConfig(t *testing.T) {
 		providers = append(providers, block["provider"])
 	}
 	require.Equal(t, autoDiscoveryProviders, providers)
+}
+
+func newRunnerFromConfig(t *testing.T, yamlConfig string, options *Options) *Runner {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "provider-config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(yamlConfig), 0o600))
+	options.ProviderConfig = path
+	r, err := New(options)
+	require.NoError(t, err)
+	return r
+}
+
+// a provider's service filters must stay with that provider: several providers
+// (azure, cloudflare, ovh, ...) have a service called "dns"
+func TestProviderConfigKeepsServicesPerProvider(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: azure
+  id: az
+  exclude_services: [dns]
+- provider: cloudflare
+  id: cf
+`, &Options{})
+
+	blocks := r.providerConfig()
+	require.Len(t, blocks, 2)
+	require.Equal(t, "dns", blocks[0]["exclude_services"])
+	require.NotContains(t, blocks[1], "exclude_services", "cloudflare must not inherit azure's exclude")
+	require.NotContains(t, blocks[1], "services")
+}
+
+func TestProviderConfigServicesFromConfigAreNotShared(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: aws
+  id: a
+  services: [ec2]
+- provider: gcp
+  id: g
+`, &Options{})
+
+	blocks := r.providerConfig()
+	require.Equal(t, "ec2", blocks[0]["services"])
+	require.NotContains(t, blocks[1], "services")
+}
+
+func TestProviderConfigFlagsOverrideEveryBlock(t *testing.T) {
+	r := newRunnerFromConfig(t, `
+- provider: azure
+  id: az
+  exclude_services: [dns]
+  services: [vm]
+- provider: cloudflare
+  id: cf
+`, &Options{Services: []string{"dns"}, ExcludeServices: []string{"storage"}})
+
+	for _, block := range r.providerConfig() {
+		require.Equal(t, "dns", block["services"])
+		require.Equal(t, "storage", block["exclude_services"])
+	}
 }

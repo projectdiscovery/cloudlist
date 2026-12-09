@@ -2,9 +2,12 @@ package alibaba
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/alb"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/cs"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/ecs"
@@ -102,6 +105,68 @@ func (p *Provider) ID() string {
 // Services returns the provider services
 func (p *Provider) Services() []string {
 	return p.services.Keys()
+}
+
+// Verify makes the first list call of each selected service until one
+// answers. Discovery logs a service it cannot list and goes on, so a key that
+// lists one service discovers it; a key that lists none fails here with the
+// vendor's error.
+func (p *Provider) Verify(ctx context.Context) error {
+	probes := []struct {
+		enabled bool
+		read    func() error
+	}{
+		{p.ecsClient != nil, func() error {
+			request := ecs.CreateDescribeInstancesRequest()
+			request.MaxResults = requests.NewInteger(1)
+			_, err := p.ecsClient.DescribeInstances(request)
+			return err
+		}},
+		{p.slbClient != nil, func() error {
+			request := slb.CreateDescribeLoadBalancersRequest()
+			request.PageSize = requests.NewInteger(1)
+			request.PageNumber = requests.NewInteger(1)
+			_, err := p.slbClient.DescribeLoadBalancers(request)
+			return err
+		}},
+		{p.albClient != nil, func() error {
+			request := alb.CreateListLoadBalancersRequest()
+			request.MaxResults = requests.NewInteger(1)
+			_, err := p.albClient.ListLoadBalancers(request)
+			return err
+		}},
+		{p.vpcClient != nil, func() error {
+			request := vpc.CreateDescribeEipAddressesRequest()
+			request.PageSize = requests.NewInteger(1)
+			request.PageNumber = requests.NewInteger(1)
+			_, err := p.vpcClient.DescribeEipAddresses(request)
+			return err
+		}},
+		{p.csClient != nil, func() error {
+			request := cs.CreateDescribeClustersV1Request()
+			request.PageSize = requests.NewInteger(1)
+			request.PageNumber = requests.NewInteger(1)
+			_, err := p.csClient.DescribeClustersV1(request)
+			return err
+		}},
+	}
+	var firstErr error
+	for _, probe := range probes {
+		if !probe.enabled {
+			continue
+		}
+		err := probe.read()
+		if err == nil {
+			return nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return fmt.Errorf("failed to verify Alibaba Cloud credentials: %w", firstErr)
+	}
+	return errors.New("failed to verify Alibaba Cloud credentials: no services selected")
 }
 
 // Resources returns the provider for an resource deployment source.

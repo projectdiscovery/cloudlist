@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/pkg/errors"
@@ -96,6 +97,9 @@ func (c *vercelClient) request(method string, path string, body interface{}) (*h
 		return nil, errors.Wrap(err, "unable to perform request")
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		// the error paths below return no response, so the body must be
+		// closed here or every failed call leaks its connection
+		defer func() { _ = res.Body.Close() }()
 		var responseBody map[string]interface{}
 		err = json.NewDecoder(res.Body).Decode(&responseBody)
 		if err != nil {
@@ -134,6 +138,14 @@ func (c *vercelClient) ListProjects(req ListProjectsRequest) (res ListProjectsRe
 	apiRequest := newApiRequest("GET", "/v8/projects", &res)
 	if c.config.Teamid != "" {
 		apiRequest.Query.Add("teamId", c.config.Teamid)
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	apiRequest.Query.Add("limit", strconv.FormatInt(limit, 10))
+	if req.Until > 0 {
+		apiRequest.Query.Add("until", strconv.FormatInt(req.Until, 10))
 	}
 	err = c.Call(apiRequest)
 	if err != nil {
