@@ -189,3 +189,52 @@ func TestReservedIPv4KeptWhenIPv6Fails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, resourcesByValue(resources), "45.55.96.47")
 }
+
+func TestVerify(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/load_balancers":
+			_, _ = w.Write([]byte(`{"load_balancers": [], "links": {}, "meta": {"total": 0}}`))
+			return
+		case "/v2/droplets":
+			_, _ = w.Write([]byte(`{"droplets": [], "links": {}, "meta": {"total": 0}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"id": "unauthorized", "message": "Unable to authenticate you"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := godo.New(http.DefaultClient, godo.SetBaseURL(server.URL+"/"))
+	require.NoError(t, err)
+
+	readable := &Provider{client: client, services: schema.ServiceMap{"reservedip": {}, "loadbalancer": {}}}
+	assert.NoError(t, readable.Verify(context.Background()), "one readable service is enough")
+
+	unreadable := &Provider{client: client, services: schema.ServiceMap{"reservedip": {}, "kubernetes": {}}}
+	err = unreadable.Verify(context.Background())
+	require.Error(t, err, "Resources only warns for these services, so Verify must fail")
+	assert.Contains(t, err.Error(), "Unable to authenticate you")
+
+	mixed := &Provider{client: client, services: schema.ServiceMap{"droplet": {}, "app": {}, "loadbalancer": {}}}
+	assert.Error(t, mixed.Verify(context.Background()), "discovery fails when apps cannot be listed, so Verify must too")
+
+	dropletsOnly := &Provider{client: client, services: schema.ServiceMap{"droplet": {}, "kubernetes": {}}}
+	assert.NoError(t, dropletsOnly.Verify(context.Background()), "an unreadable best-effort service does not fail discovery")
+}
+
+func TestAppWithoutRegion(t *testing.T) {
+	provider := newTestProvider(t, map[string]string{
+		"/v2/apps": `{"apps": [
+			{"id": "a1", "live_domain": "one.ondigitalocean.app"},
+			{"id": "a2", "live_domain": "two.ondigitalocean.app", "region": {"slug": "nyc"}}
+		]}`,
+	}, "app")
+
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	byValue := resourcesByValue(resources)
+	require.Contains(t, byValue, "one.ondigitalocean.app")
+	assert.NotContains(t, byValue["one.ondigitalocean.app"].Metadata, "region_slug")
+	assert.Equal(t, "nyc", byValue["two.ondigitalocean.app"].Metadata["region_slug"])
+}

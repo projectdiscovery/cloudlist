@@ -2,6 +2,7 @@ package fastly
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/fastly/go-fastly/v3/fastly"
 	"github.com/pkg/errors"
@@ -60,6 +61,15 @@ func (p *Provider) ID() string {
 // Services returns the provider services
 func (p *Provider) Services() []string {
 	return p.services.Keys()
+}
+
+// Verify lists the services, the first read discovery makes. Discovery skips
+// a listing that fails, so without this a refused token looked valid.
+func (p *Provider) Verify(ctx context.Context) error {
+	if _, err := p.client.ListServices(nil); err != nil {
+		return fmt.Errorf("failed to verify Fastly token: %w", err)
+	}
+	return nil
 }
 
 // Resources returns the provider for an resource deployment source.

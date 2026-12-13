@@ -3,9 +3,12 @@ package vercel
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -85,4 +88,39 @@ func TestResourcesFollowsPagination(t *testing.T) {
 func r_query(rawQuery, key string) string {
 	values, _ := url.ParseQuery(rawQuery)
 	return values.Get(key)
+}
+
+type closeTracker struct {
+	io.Reader
+	closed *int32
+}
+
+func (c closeTracker) Close() error { atomic.AddInt32(c.closed, 1); return nil }
+
+type errorTransport struct{ closed int32 }
+
+func (e *errorTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusForbidden,
+		Status:     "403 Forbidden",
+		Header:     http.Header{},
+		Body:       closeTracker{Reader: strings.NewReader(`{"error":{"code":"forbidden"}}`), closed: &e.closed},
+		Request:    r,
+	}, nil
+}
+
+func TestErrorResponseBodyIsClosed(t *testing.T) {
+	provider, err := New(map[string]string{apiAccessToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &errorTransport{}
+	provider.client.httpClient.Transport = tr
+
+	if _, err := provider.Resources(context.Background()); err == nil {
+		t.Fatal("expected an error for a 403 response")
+	}
+	if got := atomic.LoadInt32(&tr.closed); got != 1 {
+		t.Fatalf("error response body closed %d times, want 1", got)
+	}
 }

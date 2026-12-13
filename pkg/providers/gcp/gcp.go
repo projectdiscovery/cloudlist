@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	asset "cloud.google.com/go/asset/apiv1"
@@ -13,6 +14,7 @@ import (
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
+	"golang.org/x/oauth2"
 	cloudfunctionsv1 "google.golang.org/api/cloudfunctions/v1"
 	"google.golang.org/api/cloudfunctions/v2"
 	"google.golang.org/api/cloudresourcemanager/v1"
@@ -42,6 +44,7 @@ type Provider struct {
 	id               string
 	projects         []string
 	extendedMetadata bool
+	tokenSource      oauth2.TokenSource
 }
 
 // OrganizationProvider is a provider for organization-level GCP Asset API
@@ -52,6 +55,9 @@ type OrganizationProvider struct {
 	services              schema.ServiceMap
 	projects              []string
 	projectScope          *projectScope
+	explicitProjects      bool
+	excludedProjects      []string
+	tokenSource           oauth2.TokenSource
 	extendedMetadata      bool
 	readTimeOffsetSeconds int
 	compute               *compute.Service // For extended metadata
@@ -269,9 +275,10 @@ func newIndividualProvider(options schema.OptionBlock, id, JSONData string) (*Pr
 
 	// Register credentials with appropriate method
 	var creds option.ClientOption
+	var tokenSource oauth2.TokenSource
 	var err error
 	if useShortLived {
-		creds, err = registerWithOptions(
+		creds, tokenSource, err = registerWithOptions(
 			context.Background(),
 			[]byte(JSONData),
 			true,
@@ -280,11 +287,12 @@ func newIndividualProvider(options schema.OptionBlock, id, JSONData string) (*Pr
 			tokenLifetime,
 		)
 	} else {
-		creds, err = register(context.Background(), []byte(JSONData))
+		creds, tokenSource, err = register(context.Background(), []byte(JSONData))
 	}
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not register gcp service account")
 	}
+	provider.tokenSource = tokenSource
 	if services.Has("dns") {
 		dnsService, err := dns.NewService(context.Background(), creds)
 		if err != nil {
@@ -702,9 +710,10 @@ func newOrganizationProvider(options schema.OptionBlock, id, JSONData, organizat
 
 	// Create Asset API client with appropriate authentication
 	var creds option.ClientOption
+	var tokenSource oauth2.TokenSource
 	var err error
 	if useShortLived {
-		creds, err = registerWithOptions(
+		creds, tokenSource, err = registerWithOptions(
 			context.Background(),
 			[]byte(JSONData),
 			true,
@@ -713,11 +722,14 @@ func newOrganizationProvider(options schema.OptionBlock, id, JSONData, organizat
 			tokenLifetime,
 		)
 	} else {
-		creds, err = register(context.Background(), []byte(JSONData))
+		creds, tokenSource, err = register(context.Background(), []byte(JSONData))
 	}
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not register gcp service account")
 	}
+	provider.tokenSource = tokenSource
+	provider.explicitProjects = len(configuredProjects) > 0
+	provider.excludedProjects = getExcludeProjectIDsFromOptions(options)
 
 	assetClient, err := asset.NewClient(context.Background(), creds)
 	if err != nil {
@@ -1009,74 +1021,202 @@ func (p *Provider) Verify(ctx context.Context) error {
 	// For extra verification, try a minimal API call on one service
 	var err error
 	for _, project := range p.projects {
-		var success bool
-		if p.compute != nil {
-			if _, err = p.compute.Regions.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.dns != nil {
-			if _, err = p.dns.ManagedZones.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.storage != nil {
-			if _, err = p.storage.Buckets.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.functions != nil {
-			if _, err = p.functions.Projects.Locations.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.functionsV1 != nil {
-			if _, err = p.functionsV1.Projects.Locations.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.run != nil {
-			if _, err = p.run.Projects.Locations.List(project).Do(); err == nil {
-				success = true
-			}
-		} else if p.gke != nil {
-			if _, err = p.gke.Projects.Locations.Clusters.List(project).Do(); err == nil {
-				success = true
-			}
-		}
-		// For any one service to be successful, we can return nil
-		if success {
+		// For any one project to be readable, we can return nil
+		if err = p.verifyProject(ctx, project); err == nil {
 			return nil
 		}
 	}
-	if err != nil {
-		return errkit.Wrap(err, "failed to verify GCP services")
+	return errkit.Wrap(err, "failed to verify GCP services")
+}
+
+// VerifyMembers checks each project with one read, after signing in once so
+// that a sign-in failure is reported for the connection, not per project.
+func (p *Provider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, error) {
+	if err := signIn(p.tokenSource); err != nil {
+		return nil, err
 	}
-	return errkit.New("no accessible GCP services found with provided credentials")
+	return verifyProjects(ctx, p.projects, p.verifyProject)
+}
+
+// verifyProject reads one list from the first enabled service in a project.
+func (p *Provider) verifyProject(ctx context.Context, project string) error {
+	var err error
+	switch {
+	case p.compute != nil:
+		_, err = p.compute.Regions.List(project).Context(ctx).Do()
+	case p.dns != nil:
+		_, err = p.dns.ManagedZones.List(project).Context(ctx).Do()
+	case p.storage != nil:
+		_, err = p.storage.Buckets.List(project).Context(ctx).Do()
+	case p.functions != nil:
+		_, err = p.functions.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+	case p.functionsV1 != nil:
+		_, err = p.functionsV1.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+	case p.run != nil:
+		_, err = p.run.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+	case p.gke != nil:
+		_, err = p.gke.Projects.Locations.Clusters.List("projects/" + project + "/locations/-").Context(ctx).Do()
+	default:
+		return errkit.New("no accessible GCP services found with provided credentials")
+	}
+	return err
+}
+
+// signIn gets a token once, so a revoked key or a failed exchange shows up
+// before any project is read.
+func signIn(tokenSource oauth2.TokenSource) error {
+	if tokenSource == nil {
+		return nil
+	}
+	if _, err := tokenSource.Token(); err != nil {
+		return errkit.Wrap(err, "could not sign in to GCP")
+	}
+	return nil
+}
+
+// verifyAssetTypes are the asset types discovery lists; a verification read
+// lists one of them with the call discovery uses.
+var verifyAssetTypes = []string{
+	"compute.googleapis.com/Instance",
+	"compute.googleapis.com/Address",
+	"compute.googleapis.com/ForwardingRule",
+	"dns.googleapis.com/ManagedZone",
+	"dns.googleapis.com/ResourceRecordSet",
+	"storage.googleapis.com/Bucket",
+	"run.googleapis.com/Service",
+	"cloudfunctions.googleapis.com/CloudFunction",
+	"container.googleapis.com/Cluster",
+	"tpu.googleapis.com/Node",
+	"file.googleapis.com/Instance",
 }
 
 func (p *OrganizationProvider) Verify(ctx context.Context) error {
-	var assetTypesGcpListAPI = []string{
-		"compute.googleapis.com/Instance",
-		"compute.googleapis.com/Address",
-		"compute.googleapis.com/ForwardingRule",
-		"dns.googleapis.com/ManagedZone",
-		"dns.googleapis.com/ResourceRecordSet",
-		"storage.googleapis.com/Bucket",
-		"run.googleapis.com/Service",
-		"cloudfunctions.googleapis.com/CloudFunction",
-		"container.googleapis.com/Cluster",
-		"tpu.googleapis.com/Node",
-		"file.googleapis.com/Instance",
-	}
-
-	// For extra verification, try a minimal API call on one service
-	iter := p.assetClient.SearchAllResources(ctx, &assetpb.SearchAllResourcesRequest{
-		Scope:      "organizations/" + p.organizationID,
-		AssetTypes: assetTypesGcpListAPI,
-		PageSize:   1,
-	})
-
-	_, err := iter.Next()
-	if err != nil && !errors.Is(err, iterator.Done) {
+	if err := p.listOne(ctx, "organizations/"+p.organizationID); err != nil {
 		return errkit.Wrap(err, fmt.Sprintf("failed to verify GCP Asset API access for organization %s", p.organizationID))
 	}
 	return nil
+}
+
+// VerifyMembers checks each project the organization connection covers with
+// one Asset API read: the configured projects, or every active project in the
+// organization minus the excluded ones. It reports nothing for an
+// organization without projects; Verify covers the organization read.
+func (p *OrganizationProvider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, error) {
+	if err := signIn(p.tokenSource); err != nil {
+		return nil, err
+	}
+	projects := p.projects
+	if !p.explicitProjects {
+		listed, err := p.organizationProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		projects = listed
+	}
+	return verifyProjects(ctx, projects, func(ctx context.Context, project string) error {
+		return p.listOne(ctx, "projects/"+project)
+	})
+}
+
+// organizationProjects lists the active projects under the organization,
+// folders included, minus the excluded ones.
+func (p *OrganizationProvider) organizationProjects(ctx context.Context) ([]string, error) {
+	excluded := make(map[string]struct{}, len(p.excludedProjects))
+	for _, id := range p.excludedProjects {
+		excluded[id] = struct{}{}
+	}
+	it := p.assetClient.ListAssets(ctx, &assetpb.ListAssetsRequest{
+		Parent:      "organizations/" + p.organizationID,
+		AssetTypes:  []string{"cloudresourcemanager.googleapis.com/Project"},
+		ContentType: assetpb.ContentType_RESOURCE,
+		PageSize:    1000,
+	})
+	var projects []string
+	for {
+		item, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return projects, nil
+		}
+		if err != nil {
+			return nil, errkit.Wrap(err, fmt.Sprintf("could not list projects in organization %s", p.organizationID))
+		}
+		id, number, active := projectFromAsset(item)
+		if id == "" || !active {
+			continue
+		}
+		if _, skip := excluded[id]; skip {
+			continue
+		}
+		if _, skip := excluded[number]; skip && number != "" {
+			continue
+		}
+		projects = append(projects, id)
+	}
+}
+
+// projectFromAsset reads the project ID, the project number and whether the
+// project is active from a Cloud Resource Manager project asset. Excluded
+// projects may be named by either ID or number.
+func projectFromAsset(item *assetpb.Asset) (string, string, bool) {
+	data := item.GetResource().GetData().GetFields()
+	id := data["projectId"].GetStringValue()
+	number := data["projectNumber"].GetStringValue()
+	if number == "" {
+		if n, ok := data["projectNumber"].GetKind().(*structpb.Value_NumberValue); ok {
+			number = strconv.FormatFloat(n.NumberValue, 'f', 0, 64)
+		}
+	}
+	state := data["lifecycleState"].GetStringValue()
+	return id, number, state == "" || state == "ACTIVE"
+}
+
+func (p *OrganizationProvider) listOne(ctx context.Context, parent string) error {
+	it := p.assetClient.ListAssets(ctx, &assetpb.ListAssetsRequest{
+		Parent:      parent,
+		AssetTypes:  verifyAssetTypes,
+		ContentType: assetpb.ContentType_RESOURCE,
+		PageSize:    1,
+	})
+	if _, err := it.Next(); err != nil && !errors.Is(err, iterator.Done) {
+		return err
+	}
+	return nil
+}
+
+const memberVerifyConcurrency = 10
+
+// verifyProjects runs check on each project, a few at a time, and keeps the
+// results in project order.
+func verifyProjects(ctx context.Context, projects []string, check func(context.Context, string) error) ([]schema.MemberAccess, error) {
+	if len(projects) == 0 {
+		return nil, ctx.Err()
+	}
+	results := make([]schema.MemberAccess, len(projects))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, memberVerifyConcurrency)
+	for i, project := range projects {
+		results[i] = schema.MemberAccess{ID: project}
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return nil, ctx.Err()
+		}
+		wg.Add(1)
+		go func(i int, project string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			results[i].Err = check(ctx, project)
+		}(i, project)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 func getProjectIDsFromOptions(options schema.OptionBlock) []string {

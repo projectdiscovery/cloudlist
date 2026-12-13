@@ -3,7 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +52,7 @@ func New(options *Options) (*Runner, error) {
 // -exclude-service flags override the blocks when given; otherwise every block
 // keeps its own services and exclude_services, so one provider's filter does
 // not leak into another provider that has a service with the same name.
-func (r *Runner) providerConfig() schema.Options {
+func (r *Runner) providerConfig() (schema.Options, error) {
 	finalConfig := schema.Options{}
 	for _, item := range r.config {
 		if item == nil {
@@ -58,6 +60,13 @@ func (r *Runner) providerConfig() schema.Options {
 		}
 		if _, ok := item["id"]; !ok {
 			item["id"] = ""
+		}
+		// check before the provider filter below: a block with no provider
+		// name, or only whitespace, would otherwise be dropped silently and
+		// never reach the inventory's own validation
+		item["provider"] = strings.TrimSpace(item["provider"])
+		if item["provider"] == "" {
+			return nil, fmt.Errorf("provider config block has no provider name: %v", blockKeys(item))
 		}
 		if len(r.options.Services) > 0 {
 			item["services"] = strings.Join(r.options.Services, ",")
@@ -82,12 +91,26 @@ func (r *Runner) providerConfig() schema.Options {
 			finalConfig = append(finalConfig, item)
 		}
 	}
-	return finalConfig
+	return finalConfig, nil
+}
+
+// blockKeys returns the sorted keys of a block, never its values, which can
+// be credentials.
+func blockKeys(block schema.OptionBlock) []string {
+	keys := make([]string, 0, len(block))
+	for k := range block {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Enumerate performs the cloudlist enumeration process
 func (r *Runner) Enumerate() {
-	finalConfig := r.providerConfig()
+	finalConfig, err := r.providerConfig()
+	if err != nil {
+		gologger.Fatal().Msgf("Invalid provider config: %s\n", err)
+	}
 
 	inventory, err := r.newInventory(finalConfig)
 	if err != nil {
@@ -110,12 +133,26 @@ func (r *Runner) Enumerate() {
 
 	builder := &bytes.Buffer{}
 	deduplicator := schema.NewResourceDeduplicator()
+
+	var failedProviders int
+
 	for _, provider := range inventory.Providers {
 		gologger.Info().Msgf("Listing assets from provider: %s services: %s id: %s", provider.Name(), strings.Join(provider.Services(), ","), provider.ID())
 
 		instances, err := provider.Resources(context.Background())
 		if err != nil {
-			gologger.Warning().Msgf("Could not get resources for provider %s %s: %s\n", provider.Name(), provider.ID(), err)
+			if r.options.AutoDiscovery {
+				// Discovered providers are best effort, as in newInventory: a
+				// stopped cluster or expired credential must not fail the run.
+				gologger.Info().Msgf("Skipping provider: %s %s: could not get resources: %s", provider.Name(), provider.ID(), err)
+
+				continue
+			}
+
+			gologger.Error().Msgf("Could not get resources for provider %s %s: %s\n", provider.Name(), provider.ID(), err)
+
+			failedProviders++
+
 			continue
 		}
 		var hostsCount, ipCount int
@@ -264,6 +301,11 @@ func (r *Runner) Enumerate() {
 		} else {
 			gologger.Info().Msgf("Found %s for %s (%s)\n", logBuilder.String(), provider.Name(), provider.ID())
 		}
+	}
+	// The remaining providers were listed first so one failure does not hide
+	// their results; the exit status still tells scripts the run was partial.
+	if failedProviders > 0 {
+		gologger.Fatal().Msgf("%d of %d providers could not list assets\n", failedProviders, len(inventory.Providers))
 	}
 }
 

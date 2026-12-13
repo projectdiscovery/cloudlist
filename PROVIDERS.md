@@ -64,6 +64,8 @@ Amazon Web Services can be integrated by using the following configuration block
 
 > Note: if you provide one of `aws_access_key` / `aws_secret_key`, you must provide both. `assume_role_arn`, `assume_role_name` and `org_discovery_role_arn` all work on top of keyless base credentials too.
 
+> With `org_discovery_role_arn`, `organizational_unit_ids` (comma-separated root or OU IDs, such as `r-ab12` or `ou-ab12-cd34ef56`) limits discovery to the active accounts under those OUs, nested OUs included. Without it, every active account in the organization is listed. The discovery role needs `organizations:ListAccountsForParent` and `organizations:ListOrganizationalUnitsForParent` for this.
+
 Scopes Required - 
 1. EC2
 2. Route53

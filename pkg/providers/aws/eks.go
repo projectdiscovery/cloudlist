@@ -91,7 +91,7 @@ func (ep *eksProvider) listEKSResources(eksClient *eks.EKS) (*schema.Resources, 
 				clusterMetadata = ep.getClusterMetadata(clusterOutput.Cluster, eksClient)
 			}
 
-			clientset, err := newClientset(clusterOutput.Cluster)
+			clientset, err := newClientset(clusterOutput.Cluster, eksClient)
 			if err != nil {
 				return nil, errors.Wrapf(err, "could not create clientset for EKS cluster: %s", *clusterName)
 			}
@@ -341,7 +341,7 @@ func (ep *eksProvider) getEksClients(region *string) []*eks.EKS {
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, ep.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(ep.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})
@@ -354,13 +354,30 @@ func (ep *eksProvider) getEksClients(region *string) []*eks.EKS {
 	return eksClients
 }
 
-func newClientset(cluster *eks.Cluster) (*kubernetes.Clientset, error) {
+func newClientset(cluster *eks.Cluster, eksClient *eks.EKS) (*kubernetes.Clientset, error) {
+	config, err := newRESTConfig(cluster, eksClient)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfig(config)
+}
+
+// newRESTConfig builds the Kubernetes client config of an EKS cluster. The
+// token is signed with the session of the EKS client that found the cluster:
+// its account's credentials, region and bounded HTTP client. Without a
+// session the token library falls back to the host's default credentials.
+func newRESTConfig(cluster *eks.Cluster, eksClient *eks.EKS) (*rest.Config, error) {
 	gen, err := token.NewGenerator(true, false)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := newSession(eksClient.Config.Copy())
 	if err != nil {
 		return nil, err
 	}
 	opts := &token.GetTokenOptions{
 		ClusterID: aws.StringValue(cluster.Name),
+		Session:   sess,
 	}
 	tok, err := gen.GetWithOptions(opts)
 	if err != nil {
@@ -370,17 +387,12 @@ func newClientset(cluster *eks.Cluster) (*kubernetes.Clientset, error) {
 	if err != nil {
 		return nil, err
 	}
-	clientset, err := kubernetes.NewForConfig(
-		&rest.Config{
-			Host:        aws.StringValue(cluster.Endpoint),
-			BearerToken: tok.Token,
-			TLSClientConfig: rest.TLSClientConfig{
-				CAData: ca,
-			},
+	return &rest.Config{
+		Host:        aws.StringValue(cluster.Endpoint),
+		BearerToken: tok.Token,
+		Timeout:     requestTimeout,
+		TLSClientConfig: rest.TLSClientConfig{
+			CAData: ca,
 		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	return clientset, nil
+	}, nil
 }

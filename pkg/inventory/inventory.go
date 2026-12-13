@@ -2,6 +2,8 @@ package inventory
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/projectdiscovery/cloudlist/pkg/providers/alibaba"
 	"github.com/projectdiscovery/cloudlist/pkg/providers/arvancloud"
@@ -41,7 +43,9 @@ func New(optionBlocks schema.Options) (*Inventory, error) {
 	for _, block := range optionBlocks {
 		value, ok := block.GetMetadata("provider")
 		if !ok {
-			continue
+			// a block without a provider is a typo or a missing key, not
+			// something to skip silently and report no results for
+			return nil, fmt.Errorf("provider config block has no provider name: %v", blockKeys(block))
 		}
 		provider, err := nameToProvider(value, block)
 		if err != nil {
@@ -95,8 +99,21 @@ func GetServices() []string {
 }
 
 // nameToProvider returns the provider for a name
+// blockKeys returns the sorted keys of a block, never its values, which can be
+// credentials.
+func blockKeys(block schema.OptionBlock) []string {
+	keys := make([]string, 0, len(block))
+	for k := range block {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func nameToProvider(value string, block schema.OptionBlock) (schema.Provider, error) {
-	switch value {
+	// the -p filter matches provider names without regard to case, so the
+	// config file must too
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "r1c", "arvancloud":
 		return arvancloud.New(block)
 	case "aws":

@@ -208,7 +208,7 @@ func (i *instanceProvider) getEc2Clients(region *string) []*ec2.EC2 {
 		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, i.options.AssumeRoleName)
 		creds := stscreds.NewCredentials(i.session, roleARN)
 
-		assumeSession, err := session.NewSession(&aws.Config{
+		assumeSession, err := newSession(&aws.Config{
 			Region:      region,
 			Credentials: creds,
 		})

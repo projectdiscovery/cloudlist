@@ -32,7 +32,10 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 
 	for _, inst := range instances {
 		// Assuming (and obseved the same) first IP in the list is the public IP
-		ip4 := inst.IPv4[0].String()
+		var ip4 string
+		if len(inst.IPv4) > 0 {
+			ip4 = inst.IPv4[0].String()
+		}
 		// The API returns the IPv6 address with its prefix length (e.g. "/128").
 		ip6, _, _ := strings.Cut(inst.IPv6, "/")
 
@@ -41,7 +44,7 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 			PublicIPv4: ip4,
 			PublicIPv6: ip6,
 			ID:         d.id,
-			Public:     ip4 != "",
+			Public:     ip4 != "" || ip6 != "",
 			Service:    d.name(),
 		})
 	}

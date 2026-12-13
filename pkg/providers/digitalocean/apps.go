@@ -70,7 +70,9 @@ func (d *appsProvider) getAppMetadata(app *godo.App) map[string]string {
 	schema.AddMetadata(metadata, "owner_uuid", &app.OwnerUUID)
 	schema.AddMetadata(metadata, "live_url", &app.LiveURL)
 	schema.AddMetadata(metadata, "live_domain", &app.LiveDomain)
-	schema.AddMetadata(metadata, "region_slug", &app.Region.Slug)
+	if app.Region != nil {
+		schema.AddMetadata(metadata, "region_slug", &app.Region.Slug)
+	}
 	schema.AddMetadata(metadata, "tier_slug", &app.TierSlug)
 	schema.AddMetadata(metadata, "project_id", &app.ProjectID)
 

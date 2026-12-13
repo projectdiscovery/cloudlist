@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 	cloudfunctionsv1 "google.golang.org/api/cloudfunctions/v1"
 	"google.golang.org/api/cloudfunctions/v2"
 )
@@ -81,10 +82,13 @@ func (d *cloudFunctionsProvider) getFunctionsV2() ([]*cloudfunctions.Function, e
 	var functions []*cloudfunctions.Function
 	for _, project := range d.projects {
 		functionsService := d.functions.Projects.Locations.Functions.List(fmt.Sprintf("projects/%s/locations/-", project))
-		_ = functionsService.Pages(context.Background(), func(fal *cloudfunctions.ListFunctionsResponse) error {
+		err := functionsService.Pages(context.Background(), func(fal *cloudfunctions.ListFunctionsResponse) error {
 			functions = append(functions, fal.Functions...)
 			return nil
 		})
+		if err != nil {
+			gologger.Warning().Msgf("could not list all functions for project %s: %s", project, err)
+		}
 	}
 	return functions, nil
 }
@@ -93,10 +97,13 @@ func (d *cloudFunctionsProvider) getFunctionsV1() ([]*cloudfunctionsv1.CloudFunc
 	var functions []*cloudfunctionsv1.CloudFunction
 	for _, project := range d.projects {
 		functionsService := d.functionsV1.Projects.Locations.Functions.List(fmt.Sprintf("projects/%s/locations/-", project))
-		_ = functionsService.Pages(context.Background(), func(fal *cloudfunctionsv1.ListFunctionsResponse) error {
+		err := functionsService.Pages(context.Background(), func(fal *cloudfunctionsv1.ListFunctionsResponse) error {
 			functions = append(functions, fal.Functions...)
 			return nil
 		})
+		if err != nil {
+			gologger.Warning().Msgf("could not list all functions for project %s: %s", project, err)
+		}
 	}
 	return functions, nil
 }
