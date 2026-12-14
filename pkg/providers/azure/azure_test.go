@@ -9,12 +9,16 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -138,38 +142,26 @@ func TestAzureServicesContinueAfterError(t *testing.T) {
 func TestAzureServicesBoundedConcurrency(t *testing.T) {
 	for _, limit := range []int{1, azureServiceConcurrency, 3} {
 		t.Run(fmt.Sprintf("limit-%d", limit), func(t *testing.T) {
-			started := make(chan int, 5)
-			release := make(chan struct{}, 5)
-			services := make([]azureService, 5)
-			for index := range services {
-				index := index
-				services[index] = azureService{name: "test", fetch: func(context.Context) (*schema.Resources, error) {
-					started <- index
-					<-release
-					return schema.NewResources(), nil
-				}}
-			}
-			done := make(chan struct{})
-			go func() {
-				fetchAzureServices(context.Background(), "subscription", services, schema.NewResources(), limit)
-				close(done)
-			}()
-			for range limit {
-				<-started
-			}
-			select {
-			case index := <-started:
-				t.Fatalf("service %d started before a slot was released", index)
-			default:
-			}
-			for range services {
-				release <- struct{}{}
-			}
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-				t.Fatal("service fetches did not finish")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var active atomic.Int32
+				release := make(chan struct{})
+				defer close(release)
+				services := make([]azureService, 5)
+				for index := range services {
+					services[index] = azureService{name: "test", fetch: func(context.Context) (*schema.Resources, error) {
+						active.Add(1)
+						<-release
+						active.Add(-1)
+						return schema.NewResources(), nil
+					}}
+				}
+				go fetchAzureServices(t.Context(), "subscription", services, schema.NewResources(), limit)
+				for completed := range services {
+					synctest.Wait()
+					require.EqualValues(t, min(limit, len(services)-completed), active.Load(), "after %d completions", completed)
+					release <- struct{}{}
+				}
+			})
 		})
 	}
 }
@@ -225,6 +217,35 @@ func TestAzureServicesReuseSlotBeforeEarlierServiceFinishes(t *testing.T) {
 	if got := []string{resources.Items[0].DNSName, resources.Items[1].DNSName, resources.Items[2].DNSName}; !reflect.DeepEqual(got, []string{"first.example.com", "second.example.com", "third.example.com"}) {
 		t.Fatalf("merged resource order = %v", got)
 	}
+}
+
+type azureWarningLog []string
+
+func (log *azureWarningLog) Write(data []byte, level levels.Level) {
+	if level == levels.LevelWarning {
+		*log = append(*log, string(data))
+	}
+}
+
+func TestAzureResourcesAlreadyCanceled(t *testing.T) {
+	var warnings azureWarningLog
+	original := gologger.DefaultLogger
+	t.Cleanup(func() { gologger.DefaultLogger = original })
+	gologger.DefaultLogger = &gologger.Logger{}
+	gologger.DefaultLogger.SetMaxLevel(levels.LevelWarning)
+	gologger.DefaultLogger.SetFormatter(formatter.NewCLI(false))
+	gologger.DefaultLogger.SetWriter(&warnings)
+
+	provider := &Provider{SubscriptionIDs: []string{"sub"}, services: schema.ServiceMap{"dns": {}, "vm": {}}, serviceConcurrency: azureServiceConcurrency}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	resources, err := provider.Resources(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, resources)
+	assert.Empty(t, resources.Items)
+	require.Len(t, warnings, 2)
+	assert.Contains(t, warnings[0], "Error listing VM public IPs for subscription sub: context canceled")
+	assert.Contains(t, warnings[1], "Error listing DNS records for subscription sub: context canceled")
 }
 
 func TestAzureServicesCancellation(t *testing.T) {
@@ -301,7 +322,7 @@ func BenchmarkAzureServiceFetch(b *testing.B) {
 		for _, mode := range []string{"serial", "bounded2"} {
 			b.Run(size.name+"/"+mode, func(b *testing.B) {
 				b.ReportAllocs()
-				for range b.N {
+				for b.Loop() {
 					resources := schema.NewResources()
 					for sub := range size.subscriptions {
 						services := azureSyntheticServices(sub, size.services, size.assets, 2*time.Millisecond)
@@ -330,7 +351,7 @@ func BenchmarkAzureServiceFetchSlowFirst(b *testing.B) {
 	for _, mode := range []string{"serial", "bounded2"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
-			for range b.N {
+			for b.Loop() {
 				services := azureSyntheticServices(0, 22, 2400, 0)
 				first := services[0].fetch
 				services[0].fetch = func(ctx context.Context) (*schema.Resources, error) {
@@ -360,7 +381,6 @@ func BenchmarkAzureServiceFetchSlowFirst(b *testing.B) {
 func azureSyntheticServices(subscription, count, assets int, pageDelay time.Duration) []azureService {
 	services := make([]azureService, count)
 	for service := range services {
-		service := service
 		services[service] = azureService{name: fmt.Sprintf("service-%d", service), fetch: func(context.Context) (*schema.Resources, error) {
 			for range 4 {
 				if pageDelay > 0 {

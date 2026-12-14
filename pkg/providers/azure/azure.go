@@ -156,13 +156,9 @@ type azureServiceResult struct {
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	resources := schema.NewResources()
 	for _, subscriptionID := range p.SubscriptionIDs {
-		p.fetchSubscription(ctx, subscriptionID, resources)
+		fetchAzureServices(ctx, subscriptionID, p.servicesForSubscription(subscriptionID), resources, p.serviceConcurrency)
 	}
 	return resources, nil
-}
-
-func (p *Provider) fetchSubscription(ctx context.Context, subscriptionID string, resources *schema.Resources) {
-	fetchAzureServices(ctx, subscriptionID, p.servicesForSubscription(subscriptionID), resources, p.serviceConcurrency)
 }
 
 func (p *Provider) servicesForSubscription(subscriptionID string) []azureService {
@@ -207,6 +203,10 @@ func fetchAzureServices(ctx context.Context, subscriptionID string, services []a
 		return
 	}
 
+	logError := func(service azureService, err error) {
+		gologger.Warning().Msgf("Error listing %s for subscription %s: %s", service.description, subscriptionID, err)
+	}
+
 	limit := min(serviceConcurrency, len(services))
 	completed := make(chan azureServiceResult, limit)
 	nextStart := 0
@@ -239,12 +239,17 @@ func fetchAzureServices(ctx context.Context, subscriptionID string, services []a
 			service := services[nextMerge]
 			result := pending[nextMerge]
 			if result.err != nil {
-				gologger.Warning().Msgf("Error listing %s for subscription %s: %s", service.description, subscriptionID, result.err)
+				logError(service, result.err)
 			} else {
 				resources.Merge(result.resources)
 			}
 			pending[nextMerge] = azureServiceResult{}
 			nextMerge++
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		for _, service := range services[nextStart:] {
+			logError(service, err)
 		}
 	}
 }
