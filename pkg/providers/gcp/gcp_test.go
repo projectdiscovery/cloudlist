@@ -182,9 +182,13 @@ func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
 			members, err := p.VerifyMembers(ctx)
 			require.NoError(t, err)
 			require.Len(t, members, 1)
+			assert.Equal(t, tt.wantStorageCalled, storageCalls.Load() > 0, "VerifyMembers falls back")
+			storageCalls.Store(0)
+			verifyErr := p.Verify(ctx)
+			assert.Equal(t, tt.wantStorageCalled, storageCalls.Load() > 0, "Verify falls back")
 			if !tt.wantErr {
 				assert.NoError(t, members[0].Err)
-				assert.NoError(t, p.Verify(ctx))
+				assert.NoError(t, verifyErr)
 			} else {
 				require.Error(t, members[0].Err)
 				var gerr *googleapi.Error
@@ -196,9 +200,8 @@ func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
 				if tt.wantMessage != "" {
 					assert.Contains(t, gerr.Message, tt.wantMessage, "the first refusal is the reason")
 				}
-				assert.Error(t, p.Verify(ctx))
+				assert.Error(t, verifyErr)
 			}
-			assert.Equal(t, tt.wantStorageCalled, storageCalls.Load() > 0)
 		})
 	}
 
