@@ -121,7 +121,7 @@ func TestProjectFromAsset(t *testing.T) {
 
 // Google's answers for one project read, as the APIs return them.
 const (
-	apiDisabledBody = `{"error":{"code":403,"message":"Compute Engine API has not been used in project p before or it is disabled.","errors":[{"message":"disabled","domain":"usageLimits","reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}`
+	apiDisabledBody = `{"error":{"code":403,"message":"Compute Engine API has not been used in project p before or it is disabled.","errors":[{"message":"disabled","domain":"usageLimits","reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED"}}`
 	apiDisabledDetailsOnly = `{"error":{"code":403,"message":"Cloud Storage API is disabled.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}`
 	permissionDeniedBody = `{"error":{"code":403,"message":"Required 'compute.regions.list' permission for 'projects/p'","errors":[{"message":"denied","domain":"global","reason":"forbidden"}],"status":"PERMISSION_DENIED"}}`
 	computeOKBody = `{"kind":"compute#regionList","items":[]}`
@@ -139,10 +139,13 @@ func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
 		{name: "compute readable", compute: computeOKBody, storage: storageOKBody},
 		{name: "compute API off, storage readable", compute: apiDisabledBody, storage: storageOKBody, wantStorageCalled: true},
 		{name: "compute API off (details only), storage readable", compute: apiDisabledDetailsOnly, storage: storageOKBody, wantStorageCalled: true},
-		{name: "compute denied stays denied", compute: permissionDeniedBody, storage: storageOKBody, wantErr: true},
+		{name: "compute denied, storage readable", compute: permissionDeniedBody, storage: storageOKBody, wantStorageCalled: true},
+		{name: "compute denied, storage API off", compute: permissionDeniedBody, storage: apiDisabledDetailsOnly, wantErr: true, wantStorageCalled: true},
+		{name: "compute and storage denied", compute: permissionDeniedBody, storage: permissionDeniedBody, wantErr: true, wantStorageCalled: true},
 		{name: "every API off", compute: apiDisabledBody, storage: apiDisabledDetailsOnly, wantErr: true, wantDisabled: true, wantStorageCalled: true},
 		{name: "compute API off, storage denied", compute: apiDisabledBody, storage: permissionDeniedBody, wantErr: true, wantStorageCalled: true},
 		{name: "compute API off, nothing else", compute: apiDisabledBody, wantErr: true, wantDisabled: true},
+		{name: "compute denied, nothing else", compute: permissionDeniedBody, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

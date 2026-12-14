@@ -1031,8 +1031,9 @@ func (p *Provider) Verify(ctx context.Context) error {
 	return errkit.Wrap(err, "failed to verify GCP services")
 }
 
-// VerifyMembers checks each project with one read, after signing in once so
-// that a sign-in failure is reported for the connection, not per project.
+// VerifyMembers checks each project, skipping services whose API is turned off,
+// after signing in once so that a sign-in failure is reported for the
+// connection, not per project.
 func (p *Provider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, error) {
 	if err := signIn(p.tokenSource); err != nil {
 		return nil, err
@@ -1040,24 +1041,35 @@ func (p *Provider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, er
 	return verifyProjects(ctx, p.projects, p.verifyProject)
 }
 
-// verifyProject reads one list from each enabled service in turn and stops at
-// the first answer. A service whose API is turned off in the project is
-// skipped: it says nothing about access. When every enabled service is turned
-// off, the first of those errors is returned.
+// verifyProject succeeds when one read of an enabled service works, as the AWS
+// provider's check does. Otherwise it returns the first refusal, so the caller
+// can say why, or, when every enabled service has its API turned off, the
+// first of those answers: a turned-off API says nothing about access.
 func (p *Provider) verifyProject(ctx context.Context, project string) error {
 	reads := p.verifyReads(project)
 	if len(reads) == 0 {
 		return errkit.New("no accessible GCP services found with provided credentials")
 	}
-	var disabled error
+	var refused, disabled error
 	for _, read := range reads {
 		err := read(ctx)
-		if !serviceDisabled(err) {
-			return err
+		if err == nil {
+			return nil
 		}
-		if disabled == nil {
-			disabled = err
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		switch {
+		case serviceDisabled(err):
+			if disabled == nil {
+				disabled = err
+			}
+		case refused == nil:
+			refused = err
+		}
+	}
+	if refused != nil {
+		return refused
 	}
 	return disabled
 }
@@ -1115,7 +1127,7 @@ func serviceDisabled(err error) bool {
 		}
 	}
 	for _, detail := range gerr.Details {
-		if info, ok := detail.(map[string]interface{}); ok && info["reason"] == "SERVICE_DISABLED" {
+		if info, ok := detail.(map[string]any); ok && info["reason"] == "SERVICE_DISABLED" {
 			return true
 		}
 	}
