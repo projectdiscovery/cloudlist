@@ -121,11 +121,12 @@ func TestProjectFromAsset(t *testing.T) {
 
 // Google's answers for one project read, as the APIs return them.
 const (
-	apiDisabledBody = `{"error":{"code":403,"message":"Compute Engine API has not been used in project p before or it is disabled.","errors":[{"message":"disabled","domain":"usageLimits","reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED"}}`
+	apiDisabledBody        = `{"error":{"code":403,"message":"Compute Engine API has not been used in project p before or it is disabled.","errors":[{"message":"disabled","domain":"usageLimits","reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED"}}`
 	apiDisabledDetailsOnly = `{"error":{"code":403,"message":"Cloud Storage API is disabled.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}`
-	permissionDeniedBody = `{"error":{"code":403,"message":"Required 'compute.regions.list' permission for 'projects/p'","errors":[{"message":"denied","domain":"global","reason":"forbidden"}],"status":"PERMISSION_DENIED"}}`
-	computeOKBody = `{"kind":"compute#regionList","items":[]}`
-	storageOKBody = `{"kind":"storage#buckets","items":[]}`
+	storageDeniedBody      = `{"error":{"code":403,"message":"Required 'storage.buckets.list' permission for 'projects/p'","errors":[{"message":"denied","domain":"global","reason":"forbidden"}],"status":"PERMISSION_DENIED"}}`
+	permissionDeniedBody   = `{"error":{"code":403,"message":"Required 'compute.regions.list' permission for 'projects/p'","errors":[{"message":"denied","domain":"global","reason":"forbidden"}],"status":"PERMISSION_DENIED"}}`
+	computeOKBody          = `{"kind":"compute#regionList","items":[]}`
+	storageOKBody          = `{"kind":"storage#buckets","items":[]}`
 )
 
 func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
@@ -135,15 +136,16 @@ func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
 		wantErr           bool
 		wantDisabled      bool
 		wantStorageCalled bool
+		wantMessage       string // part of the reported error, when set
 	}{
 		{name: "compute readable", compute: computeOKBody, storage: storageOKBody},
 		{name: "compute API off, storage readable", compute: apiDisabledBody, storage: storageOKBody, wantStorageCalled: true},
 		{name: "compute API off (details only), storage readable", compute: apiDisabledDetailsOnly, storage: storageOKBody, wantStorageCalled: true},
 		{name: "compute denied, storage readable", compute: permissionDeniedBody, storage: storageOKBody, wantStorageCalled: true},
 		{name: "compute denied, storage API off", compute: permissionDeniedBody, storage: apiDisabledDetailsOnly, wantErr: true, wantStorageCalled: true},
-		{name: "compute and storage denied", compute: permissionDeniedBody, storage: permissionDeniedBody, wantErr: true, wantStorageCalled: true},
+		{name: "compute and storage denied", compute: permissionDeniedBody, storage: storageDeniedBody, wantErr: true, wantStorageCalled: true, wantMessage: "compute.regions.list"},
 		{name: "every API off", compute: apiDisabledBody, storage: apiDisabledDetailsOnly, wantErr: true, wantDisabled: true, wantStorageCalled: true},
-		{name: "compute API off, storage denied", compute: apiDisabledBody, storage: permissionDeniedBody, wantErr: true, wantStorageCalled: true},
+		{name: "compute API off, storage denied", compute: apiDisabledBody, storage: storageDeniedBody, wantErr: true, wantStorageCalled: true, wantMessage: "storage.buckets.list"},
 		{name: "compute API off, nothing else", compute: apiDisabledBody, wantErr: true, wantDisabled: true},
 		{name: "compute denied, nothing else", compute: permissionDeniedBody, wantErr: true},
 	}
@@ -190,6 +192,9 @@ func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
 				assert.Equal(t, tt.wantDisabled, serviceDisabled(members[0].Err), "which refusal is reported")
 				if tt.wantDisabled {
 					assert.Contains(t, gerr.Message, "Compute Engine", "the first API turned off is named")
+				}
+				if tt.wantMessage != "" {
+					assert.Contains(t, gerr.Message, tt.wantMessage, "the first refusal is the reason")
 				}
 				assert.Error(t, p.Verify(ctx))
 			}
