@@ -3,6 +3,9 @@ package gcp
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +13,10 @@ import (
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/compute/v1"
+	"google.golang.org/api/googleapi"
+	"google.golang.org/api/option"
+	"google.golang.org/api/storage/v1"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -110,4 +117,85 @@ func TestProjectFromAsset(t *testing.T) {
 		"projectId": structpb.NewStringValue("old"), "lifecycleState": structpb.NewStringValue("DELETE_REQUESTED"),
 	}))
 	assert.False(t, active, "a project pending deletion is not checked")
+}
+
+// Google's answers for one project read, as the APIs return them.
+const (
+	apiDisabledBody = `{"error":{"code":403,"message":"Compute Engine API has not been used in project p before or it is disabled.","errors":[{"message":"disabled","domain":"usageLimits","reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}`
+	apiDisabledDetailsOnly = `{"error":{"code":403,"message":"Cloud Storage API is disabled.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}`
+	permissionDeniedBody = `{"error":{"code":403,"message":"Required 'compute.regions.list' permission for 'projects/p'","errors":[{"message":"denied","domain":"global","reason":"forbidden"}],"status":"PERMISSION_DENIED"}}`
+	computeOKBody = `{"kind":"compute#regionList","items":[]}`
+	storageOKBody = `{"kind":"storage#buckets","items":[]}`
+)
+
+func TestVerifyProjectSkipsDisabledAPIs(t *testing.T) {
+	tests := []struct {
+		name              string
+		compute, storage  string // response body; empty means the client is not configured
+		wantErr           bool
+		wantDisabled      bool
+		wantStorageCalled bool
+	}{
+		{name: "compute readable", compute: computeOKBody, storage: storageOKBody},
+		{name: "compute API off, storage readable", compute: apiDisabledBody, storage: storageOKBody, wantStorageCalled: true},
+		{name: "compute API off (details only), storage readable", compute: apiDisabledDetailsOnly, storage: storageOKBody, wantStorageCalled: true},
+		{name: "compute denied stays denied", compute: permissionDeniedBody, storage: storageOKBody, wantErr: true},
+		{name: "every API off", compute: apiDisabledBody, storage: apiDisabledDetailsOnly, wantErr: true, wantDisabled: true, wantStorageCalled: true},
+		{name: "compute API off, storage denied", compute: apiDisabledBody, storage: permissionDeniedBody, wantErr: true, wantStorageCalled: true},
+		{name: "compute API off, nothing else", compute: apiDisabledBody, wantErr: true, wantDisabled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var storageCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := tt.compute
+				if strings.HasPrefix(r.URL.Path, "/storage/") {
+					storageCalls.Add(1)
+					body = tt.storage
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(body, `"error"`) {
+					w.WriteHeader(http.StatusForbidden)
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+
+			p := &Provider{projects: []string{"p"}}
+			ctx := context.Background()
+			if tt.compute != "" {
+				svc, err := compute.NewService(ctx, option.WithEndpoint(srv.URL+"/compute/"), option.WithoutAuthentication())
+				require.NoError(t, err)
+				p.compute = svc
+			}
+			if tt.storage != "" {
+				svc, err := storage.NewService(ctx, option.WithEndpoint(srv.URL+"/storage/"), option.WithoutAuthentication())
+				require.NoError(t, err)
+				p.storage = svc
+			}
+
+			members, err := p.VerifyMembers(ctx)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			if !tt.wantErr {
+				assert.NoError(t, members[0].Err)
+				assert.NoError(t, p.Verify(ctx))
+			} else {
+				require.Error(t, members[0].Err)
+				var gerr *googleapi.Error
+				require.ErrorAs(t, members[0].Err, &gerr, "the Google error reaches the caller unwrapped")
+				assert.Equal(t, tt.wantDisabled, serviceDisabled(members[0].Err), "which refusal is reported")
+				if tt.wantDisabled {
+					assert.Contains(t, gerr.Message, "Compute Engine", "the first API turned off is named")
+				}
+				assert.Error(t, p.Verify(ctx))
+			}
+			assert.Equal(t, tt.wantStorageCalled, storageCalls.Load() > 0)
+		})
+	}
+
+	t.Run("no service configured", func(t *testing.T) {
+		err := (&Provider{projects: []string{"p"}}).verifyProject(context.Background(), "p")
+		assert.ErrorContains(t, err, "no accessible GCP services")
+	})
 }

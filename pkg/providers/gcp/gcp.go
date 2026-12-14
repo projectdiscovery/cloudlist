@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/api/compute/v1"
 	container "google.golang.org/api/container/v1beta1"
 	"google.golang.org/api/dns/v1"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	run "google.golang.org/api/run/v1"
@@ -1038,28 +1040,86 @@ func (p *Provider) VerifyMembers(ctx context.Context) ([]schema.MemberAccess, er
 	return verifyProjects(ctx, p.projects, p.verifyProject)
 }
 
-// verifyProject reads one list from the first enabled service in a project.
+// verifyProject reads one list from each enabled service in turn and stops at
+// the first answer. A service whose API is turned off in the project is
+// skipped: it says nothing about access. When every enabled service is turned
+// off, the first of those errors is returned.
 func (p *Provider) verifyProject(ctx context.Context, project string) error {
-	var err error
-	switch {
-	case p.compute != nil:
-		_, err = p.compute.Regions.List(project).Context(ctx).Do()
-	case p.dns != nil:
-		_, err = p.dns.ManagedZones.List(project).Context(ctx).Do()
-	case p.storage != nil:
-		_, err = p.storage.Buckets.List(project).Context(ctx).Do()
-	case p.functions != nil:
-		_, err = p.functions.Projects.Locations.List("projects/" + project).Context(ctx).Do()
-	case p.functionsV1 != nil:
-		_, err = p.functionsV1.Projects.Locations.List("projects/" + project).Context(ctx).Do()
-	case p.run != nil:
-		_, err = p.run.Projects.Locations.List("projects/" + project).Context(ctx).Do()
-	case p.gke != nil:
-		_, err = p.gke.Projects.Locations.Clusters.List("projects/" + project + "/locations/-").Context(ctx).Do()
-	default:
+	reads := p.verifyReads(project)
+	if len(reads) == 0 {
 		return errkit.New("no accessible GCP services found with provided credentials")
 	}
-	return err
+	var disabled error
+	for _, read := range reads {
+		err := read(ctx)
+		if !serviceDisabled(err) {
+			return err
+		}
+		if disabled == nil {
+			disabled = err
+		}
+	}
+	return disabled
+}
+
+// verifyReads lists one cheap read per enabled service, in a fixed order.
+func (p *Provider) verifyReads(project string) []func(context.Context) error {
+	var reads []func(context.Context) error
+	add := func(enabled bool, read func(context.Context) error) {
+		if enabled {
+			reads = append(reads, read)
+		}
+	}
+	add(p.compute != nil, func(ctx context.Context) error {
+		_, err := p.compute.Regions.List(project).Context(ctx).Do()
+		return err
+	})
+	add(p.dns != nil, func(ctx context.Context) error {
+		_, err := p.dns.ManagedZones.List(project).Context(ctx).Do()
+		return err
+	})
+	add(p.storage != nil, func(ctx context.Context) error {
+		_, err := p.storage.Buckets.List(project).Context(ctx).Do()
+		return err
+	})
+	add(p.functions != nil, func(ctx context.Context) error {
+		_, err := p.functions.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+		return err
+	})
+	add(p.functionsV1 != nil, func(ctx context.Context) error {
+		_, err := p.functionsV1.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+		return err
+	})
+	add(p.run != nil, func(ctx context.Context) error {
+		_, err := p.run.Projects.Locations.List("projects/" + project).Context(ctx).Do()
+		return err
+	})
+	add(p.gke != nil, func(ctx context.Context) error {
+		_, err := p.gke.Projects.Locations.Clusters.List("projects/" + project + "/locations/-").Context(ctx).Do()
+		return err
+	})
+	return reads
+}
+
+// serviceDisabled reports whether Google refused a read because the API is not
+// enabled in the project (reason SERVICE_DISABLED, legacy accessNotConfigured).
+// A permission refusal has a different reason and is not matched.
+func serviceDisabled(err error) bool {
+	var gerr *googleapi.Error
+	if !errors.As(err, &gerr) || gerr.Code != http.StatusForbidden {
+		return false
+	}
+	for _, item := range gerr.Errors {
+		if item.Reason == "accessNotConfigured" {
+			return true
+		}
+	}
+	for _, detail := range gerr.Details {
+		if info, ok := detail.(map[string]interface{}); ok && info["reason"] == "SERVICE_DISABLED" {
+			return true
+		}
+	}
+	return false
 }
 
 // signIn gets a token once, so a revoked key or a failed exchange shows up
