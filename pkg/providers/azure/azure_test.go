@@ -227,14 +227,20 @@ func (log *azureWarningLog) Write(data []byte, level levels.Level) {
 	}
 }
 
-func TestAzureResourcesAlreadyCanceled(t *testing.T) {
-	var warnings azureWarningLog
+func captureAzureWarnings(t *testing.T) *azureWarningLog {
+	t.Helper()
+	warnings := &azureWarningLog{}
 	original := gologger.DefaultLogger
 	t.Cleanup(func() { gologger.DefaultLogger = original })
 	gologger.DefaultLogger = &gologger.Logger{}
 	gologger.DefaultLogger.SetMaxLevel(levels.LevelWarning)
 	gologger.DefaultLogger.SetFormatter(formatter.NewCLI(false))
-	gologger.DefaultLogger.SetWriter(&warnings)
+	gologger.DefaultLogger.SetWriter(warnings)
+	return warnings
+}
+
+func TestAzureResourcesAlreadyCanceled(t *testing.T) {
+	warnings := captureAzureWarnings(t)
 
 	provider := &Provider{SubscriptionIDs: []string{"sub"}, services: schema.ServiceMap{"dns": {}, "vm": {}}, serviceConcurrency: azureServiceConcurrency}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -243,17 +249,18 @@ func TestAzureResourcesAlreadyCanceled(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resources)
 	assert.Empty(t, resources.Items)
-	require.Len(t, warnings, 2)
-	assert.Contains(t, warnings[0], "Error listing VM public IPs for subscription sub: context canceled")
-	assert.Contains(t, warnings[1], "Error listing DNS records for subscription sub: context canceled")
+	require.Len(t, *warnings, 2)
+	assert.Contains(t, (*warnings)[0], "Error listing VM public IPs for subscription sub: context canceled")
+	assert.Contains(t, (*warnings)[1], "Error listing DNS records for subscription sub: context canceled")
 }
 
 func TestAzureServicesCancellation(t *testing.T) {
+	warnings := captureAzureWarnings(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan struct{}, 2)
 	services := make([]azureService, 3)
 	for index := range services {
-		services[index] = azureService{name: "test", description: "test", fetch: func(ctx context.Context) (*schema.Resources, error) {
+		services[index] = azureService{name: "test", description: fmt.Sprintf("service %d", index), fetch: func(ctx context.Context) (*schema.Resources, error) {
 			started <- struct{}{}
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -272,6 +279,10 @@ func TestAzureServicesCancellation(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("service fetches ignored cancellation")
+	}
+	require.Len(t, *warnings, len(services))
+	for index, warning := range *warnings {
+		assert.Contains(t, warning, fmt.Sprintf("Error listing service %d for subscription subscription: context canceled", index))
 	}
 }
 
