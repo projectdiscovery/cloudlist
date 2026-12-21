@@ -21,8 +21,8 @@ require (
 	github.com/namecheap/go-namecheap-sdk/v2 v2.1.0
 	github.com/pkg/errors v0.9.1
 	github.com/projectdiscovery/goflags v0.2.5
-	github.com/projectdiscovery/gologger v1.1.79
-	github.com/projectdiscovery/utils v0.12.0
+	github.com/projectdiscovery/gologger v1.1.80
+	github.com/projectdiscovery/utils v0.12.1
 	github.com/scaleway/scaleway-sdk-go v1.0.0-beta.14
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/oauth2 v0.36.0
@@ -182,8 +182,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/organizations v1.63.3
 	github.com/dnsimple/dnsimple-go v1.7.0
 	github.com/ovh/go-ovh v1.9.0
-	github.com/projectdiscovery/networkpolicy v0.1.62
-	github.com/projectdiscovery/retryablehttp-go v1.3.39
+	github.com/projectdiscovery/networkpolicy v0.1.63
+	github.com/projectdiscovery/retryablehttp-go v1.3.40
 )
 
 require (
@@ -217,10 +217,10 @@ require (
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/logrusorgru/aurora/v4 v4.0.0 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
-	github.com/projectdiscovery/fastdialer v0.6.7 // indirect
+	github.com/projectdiscovery/fastdialer v0.6.8 // indirect
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c // indirect
-	github.com/projectdiscovery/hmap v0.0.108 // indirect
-	github.com/projectdiscovery/retryabledns v1.0.122 // indirect
+	github.com/projectdiscovery/hmap v0.0.109 // indirect
+	github.com/projectdiscovery/retryabledns v1.1.0 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.3 // indirect
 	github.com/shopspring/decimal v1.3.1 // indirect
