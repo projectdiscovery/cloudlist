@@ -102,11 +102,6 @@ func (r *route53Provider) listResourcesByZone(zones []*route53.HostedZone, clien
 			for _, item := range sets.ResourceRecordSets {
 				name := strings.TrimSuffix(*item.Name, ".")
 
-				var record string
-				if len(item.ResourceRecords) >= 1 {
-					record = aws.StringValue(item.ResourceRecords[0].Value)
-				}
-
 				// Create metadata for DNS record
 				metadata := make(map[string]string)
 				if r.options.ExtendedMetadata {
@@ -140,23 +135,15 @@ func (r *route53Provider) listResourcesByZone(zones []*route53.HostedZone, clien
 					Metadata: metadata,
 				})
 
-				resource := &schema.Resource{
-					ID:       r.options.Id,
-					Public:   public,
-					Provider: providerName,
-					Service:  r.name(),
-				}
-
-				//nolint
-				if *item.Type == "A" {
-					resource.PublicIPv4 = record
-				} else if *item.Type == "AAAA" {
-					resource.PublicIPv6 = record
+				recordType := aws.StringValue(item.Type)
+				if recordType != "A" && recordType != "AAAA" {
+					continue
 				}
 
 				// Add metadata to IP resources too
-				if r.options.ExtendedMetadata && (*item.Type == "A" || *item.Type == "AAAA") {
-					ipMetadata := make(map[string]string)
+				var ipMetadata map[string]string
+				if r.options.ExtendedMetadata {
+					ipMetadata = make(map[string]string)
 					for k, v := range zoneMetadata {
 						ipMetadata[k] = v
 					}
@@ -165,10 +152,24 @@ func (r *route53Provider) listResourcesByZone(zones []*route53.HostedZone, clien
 					if item.TTL != nil {
 						ipMetadata["ttl"] = fmt.Sprintf("%d", aws.Int64Value(item.TTL))
 					}
-					resource.Metadata = ipMetadata
 				}
 
-				list.Append(resource)
+				// A record set can hold several addresses
+				for _, rr := range item.ResourceRecords {
+					resource := &schema.Resource{
+						ID:       r.options.Id,
+						Public:   public,
+						Provider: providerName,
+						Service:  r.name(),
+						Metadata: ipMetadata,
+					}
+					if recordType == "A" {
+						resource.PublicIPv4 = aws.StringValue(rr.Value)
+					} else {
+						resource.PublicIPv6 = aws.StringValue(rr.Value)
+					}
+					list.Append(resource)
+				}
 			}
 			if aws.BoolValue(sets.IsTruncated) && *sets.NextRecordName != "" {
 				req.SetStartRecordName(*sets.NextRecordName)
