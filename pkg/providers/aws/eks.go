@@ -40,6 +40,7 @@ func (ep *eksProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 	for _, region := range ep.regions.Regions {
 		for _, eksClient := range ep.getEksClients(region.RegionName) {
 			wg.Add(1)
@@ -53,16 +54,22 @@ func (ep *eksProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 						mu.Unlock()
 					}
 				}()
-				if resources, err := ep.listEKSResources(client); err == nil {
-					mu.Lock()
+				resources, err := ep.listEKSResources(client)
+				mu.Lock()
+				defer mu.Unlock()
+				if resources != nil {
 					list.Merge(resources)
-					mu.Unlock()
+				}
+				if err != nil {
+					errs = append(errs, err)
+				} else {
+					succeeded++
 				}
 			}(eksClient)
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("eks: all workers failed: %v", errs)
 	}
 	return list, nil
