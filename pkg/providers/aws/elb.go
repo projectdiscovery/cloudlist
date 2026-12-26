@@ -33,6 +33,7 @@ func (ep *elbProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range ep.regions.Regions {
 		elbClients, ec2Clients := ep.getElbAndEc2Clients(region.RegionName)
@@ -50,16 +51,22 @@ func (ep *elbProvider) GetResource(ctx context.Context) (*schema.Resources, erro
 					}
 				}()
 
-				if resources, err := ep.listELBResources(elbClient, ec2Client); err == nil {
-					mu.Lock()
+				resources, err := ep.listELBResources(elbClient, ec2Client)
+				mu.Lock()
+				defer mu.Unlock()
+				if resources != nil {
 					list.Merge(resources)
-					mu.Unlock()
+				}
+				if err != nil {
+					errs = append(errs, err)
+				} else {
+					succeeded++
 				}
 			}(elbClients[index], ec2Clients[index])
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("elb: all workers failed: %v", errs)
 	}
 	return list, nil

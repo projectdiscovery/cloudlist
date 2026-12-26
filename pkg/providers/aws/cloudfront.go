@@ -32,6 +32,7 @@ func (cp *cloudfrontProvider) GetResource(ctx context.Context) (*schema.Resource
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, client := range cp.getCloudfrontClients() {
 		wg.Add(1)
@@ -46,15 +47,21 @@ func (cp *cloudfrontProvider) GetResource(ctx context.Context) (*schema.Resource
 				}
 			}()
 
-			if resources, err := cp.listCloudFrontResources(cloudfrontClient); err == nil {
-				mu.Lock()
+			resources, err := cp.listCloudFrontResources(cloudfrontClient)
+			mu.Lock()
+			defer mu.Unlock()
+			if resources != nil {
 				list.Merge(resources)
-				mu.Unlock()
+			}
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				succeeded++
 			}
 		}(client)
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("cloudfront: all workers failed: %v", errs)
 	}
 	return list, nil
@@ -67,6 +74,9 @@ func (cp *cloudfrontProvider) listCloudFrontResources(cloudFrontClient *cloudfro
 		distributions, err := cloudFrontClient.ListDistributions(req)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not list distributions")
+		}
+		if distributions == nil || distributions.DistributionList == nil {
+			break
 		}
 
 		for _, distribution := range distributions.DistributionList.Items {

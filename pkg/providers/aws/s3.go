@@ -32,6 +32,7 @@ func (s *s3Provider) GetResource(ctx context.Context) (*schema.Resources, error)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, s3Client := range s.getS3Clients() {
 		wg.Add(1)
@@ -46,15 +47,21 @@ func (s *s3Provider) GetResource(ctx context.Context) (*schema.Resources, error)
 				}
 			}()
 
-			if resources, err := s.getS3Resources(s3Client); err == nil {
-				mu.Lock()
+			resources, err := s.getS3Resources(s3Client)
+			mu.Lock()
+			defer mu.Unlock()
+			if resources != nil {
 				list.Merge(resources)
-				mu.Unlock()
+			}
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				succeeded++
 			}
 		}(s3Client)
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("s3: all workers failed: %v", errs)
 	}
 	return list, nil

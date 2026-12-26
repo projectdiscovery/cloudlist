@@ -32,6 +32,7 @@ func (i *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range i.regions.Regions {
 		for _, ec2Client := range i.getEc2Clients(region.RegionName) {
@@ -47,24 +48,31 @@ func (i *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 					}
 				}()
 
-				if resources, err := i.getEC2Resources(ec2Client); err == nil {
-					mu.Lock()
-					list.Merge(resources)
-					mu.Unlock()
-				}
-				resources, err := i.getElasticIPResources(ec2Client)
+				ec2Resources, ec2Err := i.getEC2Resources(ec2Client)
+				eipResources, eipErr := i.getElasticIPResources(ec2Client)
 				mu.Lock()
 				defer mu.Unlock()
-				if err != nil {
-					errs = append(errs, err)
-					return
+				if ec2Resources != nil {
+					list.Merge(ec2Resources)
 				}
-				list.Merge(resources)
+				if eipResources != nil {
+					list.Merge(eipResources)
+				}
+				if ec2Err != nil {
+					errs = append(errs, ec2Err)
+				} else {
+					succeeded++
+				}
+				if eipErr != nil {
+					errs = append(errs, eipErr)
+				} else {
+					succeeded++
+				}
 			}(ec2Client)
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("instance: all workers failed: %v", errs)
 	}
 	return list, nil

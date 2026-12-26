@@ -35,6 +35,7 @@ func (ap *lambdaAndapiGatewayProvider) GetResource(ctx context.Context) (*schema
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range ap.regions.Regions {
 		apigatewayClients, apigatewayV2Clients, lambdaClients := ap.getApiGatewayAndLamdaClients(region.RegionName)
@@ -52,30 +53,55 @@ func (ap *lambdaAndapiGatewayProvider) GetResource(ctx context.Context) (*schema
 				}()
 
 				resources := schema.NewResources()
+				var workerErrs []error
+				workerSucceeded := false
 
 				if gatewayClient != nil {
-					if integrationResources, err := ap.listAPIGatewayLambdaIntegrations(regionName, gatewayClient, lambdaClient); err == nil {
+					integrationResources, err := ap.listAPIGatewayLambdaIntegrations(regionName, gatewayClient, lambdaClient)
+					if integrationResources != nil {
 						resources.Merge(integrationResources)
 					}
-					if apiResources, err := ap.listAPIGateways(regionName, gatewayClient); err == nil {
+					if err != nil {
+						workerErrs = append(workerErrs, err)
+					} else {
+						workerSucceeded = true
+					}
+
+					apiResources, err := ap.listAPIGateways(regionName, gatewayClient)
+					if apiResources != nil {
 						resources.Merge(apiResources)
+					}
+					if err != nil {
+						workerErrs = append(workerErrs, err)
+					} else {
+						workerSucceeded = true
 					}
 				}
 
 				if gatewayV2Client != nil {
-					if v2Resources, err := ap.listAPIGatewayV2s(regionName, gatewayV2Client); err == nil {
+					v2Resources, err := ap.listAPIGatewayV2s(regionName, gatewayV2Client)
+					if v2Resources != nil {
 						resources.Merge(v2Resources)
+					}
+					if err != nil {
+						workerErrs = append(workerErrs, err)
+					} else {
+						workerSucceeded = true
 					}
 				}
 
 				mu.Lock()
 				list.Merge(resources)
+				errs = append(errs, workerErrs...)
+				if workerSucceeded {
+					succeeded++
+				}
 				mu.Unlock()
 			}(*region.RegionName, apigatewayClients[index], apigatewayV2Clients[index], lambdaClients[index])
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("lambda-apigateway: all workers failed: %v", errs)
 	}
 	return list, nil

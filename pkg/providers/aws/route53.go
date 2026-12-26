@@ -31,6 +31,7 @@ func (r *route53Provider) GetResource(ctx context.Context) (*schema.Resources, e
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, route53Client := range r.getRoute53Clients() {
 		wg.Add(1)
@@ -47,17 +48,26 @@ func (r *route53Provider) GetResource(ctx context.Context) (*schema.Resources, e
 
 			zones, err := r.getHostedZones(client)
 			if err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
 				return
 			}
-			if resources, err := r.listResourcesByZone(zones, client); err == nil {
-				mu.Lock()
+			resources, err := r.listResourcesByZone(zones, client)
+			mu.Lock()
+			defer mu.Unlock()
+			if resources != nil {
 				list.Merge(resources)
-				mu.Unlock()
+			}
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				succeeded++
 			}
 		}(route53Client)
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("route53: all workers failed: %v", errs)
 	}
 	return list, nil

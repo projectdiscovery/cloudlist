@@ -32,6 +32,7 @@ func (l *lightsailProvider) GetResource(ctx context.Context) (*schema.Resources,
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
+	var succeeded int
 
 	for _, region := range l.regions {
 		for _, lsClient := range l.getLightsailClients(region.Name) {
@@ -47,16 +48,22 @@ func (l *lightsailProvider) GetResource(ctx context.Context) (*schema.Resources,
 					}
 				}()
 
-				if resources, err := l.listListsailResources(client); err == nil {
-					mu.Lock()
+				resources, err := l.listListsailResources(client)
+				mu.Lock()
+				defer mu.Unlock()
+				if resources != nil {
 					list.Merge(resources)
-					mu.Unlock()
+				}
+				if err != nil {
+					errs = append(errs, err)
+				} else {
+					succeeded++
 				}
 			}(lsClient)
 		}
 	}
 	wg.Wait()
-	if len(errs) > 0 && len(list.Items) == 0 {
+	if len(errs) > 0 && succeeded == 0 && len(list.Items) == 0 {
 		return nil, fmt.Errorf("lightsail: all workers failed: %v", errs)
 	}
 	return list, nil
