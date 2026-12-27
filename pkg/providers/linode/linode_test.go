@@ -80,3 +80,29 @@ func TestResourcesServiceFilter(t *testing.T) {
 	require.Len(t, resources.Items, 1)
 	assert.Equal(t, "abc123.us-east-1.linodelke.net", resources.Items[0].DNSName)
 }
+
+func TestResourcesReportsFailedServices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v4/linode/instances" {
+			_, _ = w.Write([]byte(linodeAPI[r.URL.Path]))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errors": [{"reason": "Invalid Token"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	client := linodego.NewClient(server.Client())
+	client.SetBaseURL(server.URL)
+	provider := &Provider{client: &client}
+
+	provider.services = schema.ServiceMap{"nodebalancer": {}, "ip": {}}
+	_, err := provider.Resources(context.Background())
+	require.ErrorContains(t, err, "Invalid Token")
+
+	// one readable service is enough
+	provider.services = schema.ServiceMap{"instance": {}, "ip": {}}
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, resources.Items, 1)
+}

@@ -140,6 +140,23 @@ func TestResourcesKeepsEarlierSLBPage(t *testing.T) {
 	assert.Equal(t, []string{"47.88.1.10"}, public)
 }
 
+func TestResourcesErrorDoesNotLeakCredentials(t *testing.T) {
+	server := httptest.NewServer(nil)
+	server.Close()
+
+	for _, autoRetry := range []bool{false, true} {
+		config := sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(autoRetry)
+		client, err := slb.NewClientWithOptions("cn-hangzhou", config, credentials.NewAccessKeyCredential("test-key-id", "test"))
+		require.NoError(t, err)
+		client.Domain = strings.TrimPrefix(server.URL, "http://")
+
+		_, err = (&Provider{id: "test", slbClient: client}).Resources(context.Background())
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "test-key-id")
+		assert.NotContains(t, err.Error(), "Signature")
+	}
+}
+
 // hostRewriter sends every request to host. The SDK overrides DialContext on an
 // *http.Transport, so a RoundTripper is used instead.
 type hostRewriter string
@@ -203,6 +220,10 @@ func TestVerify(t *testing.T) {
 		err := verify(newProvider(t, func(*http.Request) bool { return false }))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "InvalidAccessKeyId.NotFound")
+	})
+	t.Run("a key every service refuses fails the listing too", func(t *testing.T) {
+		_, err := newProvider(t, func(*http.Request) bool { return false }).Resources(context.Background())
+		require.ErrorContains(t, err, "InvalidAccessKeyId.NotFound")
 	})
 	for _, action := range []string{"DescribeLoadBalancers", "DescribeEipAddresses", "ack"} {
 		t.Run("a key that lists only "+action+" passes, as its discovery finds that service", func(t *testing.T) {

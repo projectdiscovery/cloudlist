@@ -2,6 +2,7 @@ package scaleway
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/gologger"
@@ -66,19 +67,17 @@ const apiAccessToken = "scaleway_access_token"
 // Resources returns the provider for an resource deployment source.
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
-	if p.services.Has("instance") {
-		provider := &instanceProvider{instanceAPI: instance.NewAPI(p.client), id: p.id}
-		if resources, err := provider.GetResource(ctx); err == nil {
-			finalResources.Merge(resources)
-		}
-	}
+	var firstErr error
+	listed := 0
 
+	instances := &instanceProvider{id: p.id, instanceAPI: instance.NewAPI(p.client)}
 	ips := &ipProvider{id: p.id, instanceAPI: instance.NewAPI(p.client), flexibleIPAPI: flexibleip.NewAPI(p.client), lbAPI: lb.NewZonedAPI(p.client)}
 	containers := &containerProvider{id: p.id, containerAPI: container.NewAPI(p.client), functionAPI: function.NewAPI(p.client), k8sAPI: k8s.NewAPI(p.client)}
 	for _, s := range []struct {
 		name         string
 		getResources func(context.Context) (*schema.Resources, error)
 	}{
+		{"instance", instances.GetResource},
 		{"flexibleip", ips.GetFlexibleIPs},
 		{"lb", ips.GetLoadBalancerIPs},
 		{"container", containers.GetContainers},
@@ -89,12 +88,20 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 			continue
 		}
 		resources, err := s.getResources(ctx)
-		if resources != nil {
-			finalResources.Merge(resources)
-		}
 		if err != nil {
 			gologger.Warning().Msgf("scaleway: %s listing failed: %v", s.name, err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
+		// a listing that failed midway still returns what it got
+		if resources != nil {
+			listed++
+			finalResources.Merge(resources)
+		}
+	}
+	if listed == 0 && firstErr != nil {
+		return nil, fmt.Errorf("no service could be listed: %w", firstErr)
 	}
 	return finalResources, nil
 }

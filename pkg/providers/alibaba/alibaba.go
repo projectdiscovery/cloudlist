@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	sdkerrors "github.com/aliyun/alibaba-cloud-sdk-go/sdk/errors"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/alb"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/cs"
@@ -192,14 +194,41 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 		providers = append(providers, &ackProvider{client: p.csClient, id: p.id})
 	}
 
+	var firstErr error
+	listed := 0
 	for _, provider := range providers {
 		resources, err := provider.GetResource(ctx)
-		if resources != nil {
+		if err != nil {
+			err = redactErr(err)
+			gologger.Warning().Msgf("alibaba: listing failed: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		// a listing that failed on a later page still returns the earlier ones
+		if err == nil || (resources != nil && len(resources.Items) > 0) {
+			listed++
 			finalResources.Merge(resources)
 		}
-		if err != nil {
-			gologger.Warning().Msgf("alibaba: listing failed: %v", err)
-		}
+	}
+	if listed == 0 && firstErr != nil {
+		return nil, fmt.Errorf("no service could be listed: %w", firstErr)
 	}
 	return finalResources, nil
+}
+
+// redactErr drops the request URL from a transport error, since its query
+// holds the access key ID and the signature of the request.
+func redactErr(err error) error {
+	cause := err
+	// a timeout is wrapped by the SDK, whose errors don't implement Unwrap
+	var sdkErr sdkerrors.Error
+	if errors.As(err, &sdkErr) && sdkErr.OriginError() != nil {
+		cause = sdkErr.OriginError()
+	}
+	var urlErr *url.Error
+	if errors.As(cause, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }

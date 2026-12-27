@@ -2,10 +2,12 @@ package linode
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/linode/linodego"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 	"golang.org/x/oauth2"
 )
 
@@ -71,14 +73,26 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 		"ip":           &ipProvider{client: p.client, id: p.id},
 		"lke":          &lkeProvider{client: p.client, id: p.id},
 	}
+	var firstErr error
+	listed := 0
 	// Iterate Services, not the map, so output order stays deterministic.
 	for _, service := range Services {
 		if !p.services.Has(service) {
 			continue
 		}
-		if resources, err := providers[service].GetResource(ctx); err == nil {
-			finalResources.Merge(resources)
+		resources, err := providers[service].GetResource(ctx)
+		if err != nil {
+			gologger.Warning().Msgf("linode: %s listing failed: %v", service, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		listed++
+		finalResources.Merge(resources)
+	}
+	if listed == 0 && firstErr != nil {
+		return nil, fmt.Errorf("no service could be listed: %w", firstErr)
 	}
 	return finalResources, nil
 }

@@ -87,6 +87,37 @@ func TestResources(t *testing.T) {
 	}, got)
 }
 
+func TestResourcesReportsFailedServices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/lb/") {
+			_, _ = w.Write([]byte(`{"ips":[{"ip_address":"51.159.10.30"}],"total_count":1}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"denied_authentication","method":"api_key","reason":"invalid_argument"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := scw.NewClient(
+		scw.WithAuth("SCWXXXXXXXXXXXXXXXXX", "11111111-1111-1111-1111-111111111111"),
+		scw.WithAPIURL(server.URL),
+	)
+	require.NoError(t, err)
+	provider := &Provider{client: client}
+
+	for _, service := range []string{"instance", "flexibleip", "container", "function", "kapsule"} {
+		provider.services = schema.ServiceMap{service: {}}
+		_, err := provider.Resources(context.Background())
+		assert.Error(t, err, service)
+	}
+
+	// one readable service is enough
+	provider.services = schema.ServiceMap{"instance": {}, "lb": {}}
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, resources.Items, 1)
+}
+
 func TestFlexibleIPsKeptWhenMetalListingFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

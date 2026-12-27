@@ -2,9 +2,11 @@ package hetzner
 
 import (
 	"context"
+	"fmt"
 
 	hetzner "github.com/hetznercloud/hcloud-go/hcloud"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/gologger"
 )
 
 var Services = []string{"instance", "loadbalancer", "floatingip", "primaryip"}
@@ -61,15 +63,27 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 		"floatingip":   &floatingIPProvider{client: p.client, id: p.id},
 		"primaryip":    &primaryIPProvider{client: p.client, id: p.id},
 	}
+	var firstErr error
+	listed := 0
 	// Address services are merged before instances. The first writer owns a
 	// shared address, so an assigned primary IP stays a primaryip resource.
 	for _, service := range []string{"loadbalancer", "floatingip", "primaryip", "instance"} {
 		if !p.services.Has(service) {
 			continue
 		}
-		if resources, err := providers[service].GetResource(ctx); err == nil {
-			finalResources.Merge(resources)
+		resources, err := providers[service].GetResource(ctx)
+		if err != nil {
+			gologger.Warning().Msgf("hetzner: %s listing failed: %v", service, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		listed++
+		finalResources.Merge(resources)
+	}
+	if listed == 0 && firstErr != nil {
+		return nil, fmt.Errorf("no service could be listed: %w", firstErr)
 	}
 	return finalResources, nil
 }
