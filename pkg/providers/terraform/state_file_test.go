@@ -1,6 +1,9 @@
 package terraform
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
@@ -90,4 +93,12 @@ func TestExtractIPsFromText(t *testing.T) {
 			require.Equal(t, want, got)
 		})
 	}
+}
+
+func TestResourcesReportsAnUnreadableStateFile(t *testing.T) {
+	provider, err := New(schema.OptionBlock{statePathFile: filepath.Join(t.TempDir(), "missing.tfstate")})
+	require.NoError(t, err)
+
+	_, err = provider.Resources(context.Background())
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

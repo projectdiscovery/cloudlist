@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/namecheap/go-namecheap-sdk/v2/namecheap"
+	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,4 +45,12 @@ func TestDomainsWithoutPaging(t *testing.T) {
 func TestDomainWithoutName(t *testing.T) {
 	p := newTestProvider(t, `<ApiResponse Status="OK"><CommandResponse><DomainGetListResult><Domain ID="1"/><Domain Name="example.org"/></DomainGetListResult><Paging><TotalItems>2</TotalItems><CurrentPage>1</CurrentPage><PageSize>100</PageSize></Paging></CommandResponse></ApiResponse>`)
 	assert.Equal(t, []string{"example.org"}, names(p, t))
+}
+
+func TestResourcesReportsARefusedKey(t *testing.T) {
+	p := newTestProvider(t, `<ApiResponse Status="ERROR"><Errors><Error Number="1011102">API Key is invalid or API access has not been enabled</Error></Errors></ApiResponse>`)
+	provider := &Provider{client: p.client, services: schema.ServiceMap{"domain": {}}}
+
+	_, err := provider.Resources(context.Background())
+	require.ErrorContains(t, err, "API Key is invalid")
 }

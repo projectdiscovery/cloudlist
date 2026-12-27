@@ -63,8 +63,7 @@ func (p *Provider) Services() []string {
 	return p.services.Keys()
 }
 
-// Verify lists the services, the first read discovery makes. Discovery skips
-// a listing that fails, so without this a refused token looked valid.
+// Verify lists the services, the first read discovery makes.
 func (p *Provider) Verify(ctx context.Context) error {
 	if _, err := p.client.ListServices(nil); err != nil {
 		return fmt.Errorf("failed to verify Fastly token: %w", err)
@@ -76,8 +75,10 @@ func (p *Provider) Verify(ctx context.Context) error {
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	serviceProvider := &serviceProvider{client: p.client, id: p.id}
-	if services, err := serviceProvider.GetResource(ctx); err == nil {
-		finalResources.Merge(services)
+	services, err := serviceProvider.GetResource(ctx)
+	if err != nil {
+		return nil, err
 	}
+	finalResources.Merge(services)
 	return finalResources, nil
 }

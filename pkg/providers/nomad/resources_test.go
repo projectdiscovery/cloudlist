@@ -202,3 +202,16 @@ func TestGetResourceSkipsUnreadableAllocationInfo(t *testing.T) {
 	services := listServices(t, server, "")
 	require.Equal(t, []string{"web 10.0.0.1:8080"}, services)
 }
+
+func TestResourcesReportsARefusedToken(t *testing.T) {
+	isolateNomadEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+
+	provider, err := New(schema.OptionBlock{nomadURL: server.URL})
+	require.NoError(t, err)
+	_, err = provider.Resources(context.Background())
+	require.Error(t, err)
+}

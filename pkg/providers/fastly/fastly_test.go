@@ -55,3 +55,15 @@ func TestVerify(t *testing.T) {
 		})
 	}
 }
+
+func TestResourcesReportsARefusedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	client, err := fastly.NewClientForEndpoint("key", server.URL)
+	require.NoError(t, err)
+
+	_, err = (&Provider{client: client, id: "test"}).Resources(context.Background())
+	require.Error(t, err)
+}

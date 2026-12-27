@@ -102,3 +102,12 @@ func TestGetResourceErrorDoesNotLeakURLQuery(t *testing.T) {
 	require.NotContains(t, err.Error(), "supersecret")
 	require.NotContains(t, err.Error(), "token=")
 }
+
+func TestResourcesReportsAnUnreadableURL(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+
+	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+	_, err := (&Provider{client: client, urlList: []string{server.URL}}).Resources(context.Background())
+	require.ErrorContains(t, err, "404")
+}

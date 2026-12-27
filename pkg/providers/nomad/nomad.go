@@ -112,9 +112,11 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	if p.services.Has("nomad") {
 		provider := &resourceProvider{client: p.client, id: p.id, namespace: p.namespace}
-		if resources, err := provider.GetResource(ctx); err == nil {
-			finalResources.Merge(resources)
+		resources, err := provider.GetResource(ctx)
+		if err != nil {
+			return nil, err
 		}
+		finalResources.Merge(resources)
 	}
 	return finalResources, nil
 }

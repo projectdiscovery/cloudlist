@@ -10,6 +10,22 @@ import (
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 )
 
+func TestResourcesReportsARefusedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	provider, err := New(schema.OptionBlock{apiKey: "token"})
+	if err != nil {
+		t.Fatalf("could not create provider: %v", err)
+	}
+	provider.client.URL = server.URL
+	if _, err := provider.Resources(context.Background()); err == nil {
+		t.Error("expected an error for a refused token")
+	}
+}
+
 func TestProvidersKeepTheirOwnTokens(t *testing.T) {
 	var authHeaders []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
