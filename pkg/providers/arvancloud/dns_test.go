@@ -2,6 +2,7 @@ package arvancloud
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,4 +36,49 @@ func TestDNSRecordWithoutIPIsSkipped(t *testing.T) {
 	require.Len(t, resources.Items, 1)
 	require.Equal(t, "1.2.3.4", resources.Items[0].PublicIPv4)
 	require.Equal(t, "www.example.com", resources.Items[0].DNSName)
+}
+
+func TestDNSRecordsFromEveryPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if page == "" {
+			page = "1"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if domain, ok := strings.CutSuffix(r.URL.Path, "/dns-records"); ok {
+			_, _ = fmt.Fprintf(w, `{"data":[{"type":"a","name":"r%[1]s","value":[{"ip":"1.2.%[2]s.%[1]s"}]}],"meta":{"current_page":%[1]s,"last_page":3}}`,
+				page, strings.TrimPrefix(domain, "/domains/"))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":[{"id":"%[1]s","name":"d%[1]s.com"}],"meta":{"current_page":%[1]s,"last_page":2}}`, page)
+	}))
+	t.Cleanup(server.Close)
+
+	cfg := r1c.NewConfiguration()
+	cfg.Servers = r1c.ServerConfigurations{{URL: server.URL}}
+	provider := &dnsProvider{id: "test", client: r1c.NewAPIClient(cfg)}
+
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	var got []string
+	for _, resource := range resources.Items {
+		got = append(got, resource.DNSName)
+	}
+	require.Equal(t, []string{"r1.d1.com", "r2.d1.com", "r3.d1.com", "r1.d2.com", "r2.d2.com", "r3.d2.com"}, got)
+}
+
+// The SDK returns no response and no error for an empty body.
+func TestDNSRecordsWithEmptyBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+	}))
+	t.Cleanup(server.Close)
+
+	cfg := r1c.NewConfiguration()
+	cfg.Servers = r1c.ServerConfigurations{{URL: server.URL}}
+	provider := &dnsProvider{id: "test", client: r1c.NewAPIClient(cfg)}
+
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, resources.Items)
 }
