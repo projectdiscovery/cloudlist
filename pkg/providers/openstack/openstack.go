@@ -35,37 +35,37 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	id, _ := options.GetMetadata(id)
 
-	identityEndpoint, ok := options.GetMetadata(identityEndpoint)
+	endpoint, ok := options.GetMetadata(identityEndpoint)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: identityEndpoint}
 	}
 
-	domainName, ok := options.GetMetadata(domainName)
+	domain, ok := options.GetMetadata(domainName)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: domainName}
 	}
 
-	tenantName, ok := options.GetMetadata(tenantName)
+	tenant, ok := options.GetMetadata(tenantName)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: tenantName}
 	}
 
-	username, ok := options.GetMetadata(username)
+	user, ok := options.GetMetadata(username)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: username}
 	}
 
-	password, ok := options.GetMetadata(password)
+	pass, ok := options.GetMetadata(password)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: password}
 	}
 
 	opts := gophercloud.AuthOptions{
-		IdentityEndpoint: identityEndpoint,
-		DomainName:       domainName,
-		TenantName:       tenantName,
-		Username:         username,
-		Password:         password,
+		IdentityEndpoint: endpoint,
+		DomainName:       domain,
+		TenantName:       tenant,
+		Username:         user,
+		Password:         pass,
 	}
 
 	provider, err := openstack.AuthenticatedClient(opts)

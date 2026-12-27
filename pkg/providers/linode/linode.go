@@ -25,13 +25,13 @@ type Provider struct {
 
 // New creates a new provider client for linode API
 func New(options schema.OptionBlock) (*Provider, error) {
-	apiKey, ok := options.GetMetadata(apiKey)
+	token, ok := options.GetMetadata(apiKey)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: apiKey}
 	}
 	id, _ := options.GetMetadata("id")
 
-	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: apiKey})
+	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
 	oc := &http.Client{
 		Transport: &oauth2.Transport{
 			Source: tokenSource,

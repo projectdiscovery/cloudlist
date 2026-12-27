@@ -45,13 +45,13 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: apiAccessKey}
 	}
-	apiEmail, ok := options.GetMetadata(apiEmail)
+	email, ok := options.GetMetadata(apiEmail)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: apiEmail}
 	}
 
 	// Construct a new API object
-	api, err := cloudflare.New(accessKey, apiEmail)
+	api, err := cloudflare.New(accessKey, email)
 	if err != nil {
 		return nil, err
 	}

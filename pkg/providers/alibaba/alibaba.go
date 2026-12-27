@@ -40,15 +40,15 @@ type Provider struct {
 
 // New creates a new provider client for alibaba API
 func New(options schema.OptionBlock) (*Provider, error) {
-	regionID, ok := options.GetMetadata(regionID)
+	region, ok := options.GetMetadata(regionID)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: regionID}
 	}
-	accessKeyID, ok := options.GetMetadata(accessKeyID)
+	keyID, ok := options.GetMetadata(accessKeyID)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: accessKeyID}
 	}
-	accessKeySecret, ok := options.GetMetadata(accessKeySecret)
+	keySecret, ok := options.GetMetadata(accessKeySecret)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: accessKeySecret}
 	}
@@ -61,30 +61,30 @@ func New(options schema.OptionBlock) (*Provider, error) {
 
 	// The SDK defaults to plain HTTP.
 	config := sdk.NewConfig().WithScheme("HTTPS")
-	credential := credentials.NewAccessKeyCredential(accessKeyID, accessKeySecret)
+	credential := credentials.NewAccessKeyCredential(keyID, keySecret)
 	var err error
 	if services.Has("instance") {
-		if provider.ecsClient, err = ecs.NewClientWithOptions(regionID, config, credential); err != nil {
+		if provider.ecsClient, err = ecs.NewClientWithOptions(region, config, credential); err != nil {
 			return nil, err
 		}
 	}
 	if services.Has("slb") {
-		if provider.slbClient, err = slb.NewClientWithOptions(regionID, config, credential); err != nil {
+		if provider.slbClient, err = slb.NewClientWithOptions(region, config, credential); err != nil {
 			return nil, err
 		}
 	}
 	if services.Has("alb") {
-		if provider.albClient, err = alb.NewClientWithOptions(regionID, config, credential); err != nil {
+		if provider.albClient, err = alb.NewClientWithOptions(region, config, credential); err != nil {
 			return nil, err
 		}
 	}
 	if services.Has("eip") {
-		if provider.vpcClient, err = vpc.NewClientWithOptions(regionID, config, credential); err != nil {
+		if provider.vpcClient, err = vpc.NewClientWithOptions(region, config, credential); err != nil {
 			return nil, err
 		}
 	}
 	if services.Has("ack") {
-		if provider.csClient, err = cs.NewClientWithOptions(regionID, config, credential); err != nil {
+		if provider.csClient, err = cs.NewClientWithOptions(region, config, credential); err != nil {
 			return nil, err
 		}
 	}

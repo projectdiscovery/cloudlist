@@ -23,13 +23,13 @@ type Provider struct {
 // New creates a new provider client for ArvanCloud API
 func New(options schema.OptionBlock) (*Provider, error) {
 	id, _ := options.GetMetadata("id")
-	apiToken, ok := options.GetMetadata(apiToken)
+	token, ok := options.GetMetadata(apiToken)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: apiToken}
 	}
 
 	configuration := r1c.NewConfiguration()
-	configuration.AddDefaultHeader("authorization", apiToken)
+	configuration.AddDefaultHeader("authorization", token)
 
 	// Construct a new API object
 	api := r1c.NewAPIClient(configuration)
