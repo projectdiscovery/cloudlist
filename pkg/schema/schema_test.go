@@ -248,3 +248,28 @@ func TestGetMetadataLiteralValues(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "$CLOUDLIST_LITERAL_TEST", value)
 }
+
+func TestOptionBlockSkipsBlankValues(t *testing.T) {
+	data := `
+- provider: aws
+  id:
+  aws_access_key: access
+  aws_secret_key: secret
+  aws_session_token:
+  assume_role_name: ~
+  external_id: ""
+`
+	var options Options
+	err := yaml.Unmarshal([]byte(data), &options)
+	require.NoError(t, err)
+	require.Len(t, options, 1)
+
+	for _, key := range []string{"id", "aws_session_token", "assume_role_name", "external_id"} {
+		value, ok := options[0].GetMetadata(key)
+		require.False(t, ok, "%s should count as not set, got %q", key, value)
+	}
+
+	value, ok := options[0].GetMetadata("aws_access_key")
+	require.True(t, ok)
+	require.Equal(t, "access", value)
+}
