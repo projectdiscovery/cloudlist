@@ -141,14 +141,23 @@ func TestResourcesKeepsEarlierSLBPage(t *testing.T) {
 }
 
 func TestResourcesErrorDoesNotLeakCredentials(t *testing.T) {
-	server := httptest.NewServer(nil)
-	server.Close()
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	// net/http quotes a redirect target it cannot parse
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/%zz?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
 
-	for _, autoRetry := range []bool{false, true} {
-		config := sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(autoRetry)
+	for _, test := range []struct {
+		server    *httptest.Server
+		autoRetry bool
+	}{{closed, false}, {closed, true}, {redirect, false}, {redirect, true}} {
+		config := sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(test.autoRetry)
 		client, err := slb.NewClientWithOptions("cn-hangzhou", config, credentials.NewAccessKeyCredential("test-key-id", "test"))
 		require.NoError(t, err)
-		client.Domain = strings.TrimPrefix(server.URL, "http://")
+		client.Domain = strings.TrimPrefix(test.server.URL, "http://")
 
 		_, err = (&Provider{id: "test", slbClient: client}).Resources(context.Background())
 		require.Error(t, err)

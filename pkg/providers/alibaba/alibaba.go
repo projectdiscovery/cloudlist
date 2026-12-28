@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
@@ -228,6 +229,10 @@ func redactErr(err error) error {
 	}
 	var urlErr *url.Error
 	if errors.As(cause, &urlErr) {
+		// this one quotes the redirect target, which can repeat the query
+		if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+			return errors.New("failed to parse Location header")
+		}
 		return urlErr.Err
 	}
 	return err
