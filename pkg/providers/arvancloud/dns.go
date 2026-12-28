@@ -19,6 +19,15 @@ func (d *dnsProvider) name() string {
 	return "dns"
 }
 
+// recordName returns the full name of a record of domain. The API returns
+// names relative to the domain, with "@" for the domain itself.
+func recordName(name, domain string) string {
+	if name == "" || name == "@" {
+		return domain
+	}
+	return name + "." + domain
+}
+
 // GetResource returns all the resources in the store for a provider.
 func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
@@ -37,6 +46,20 @@ func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error
 		for _, r := range dnsRecords.GetData() {
 			// It's for A/AAAA records that can have multiple values
 			arrayRecord := r.DnsRecordGenericArrayValue
+
+			// It's for normal records with one value
+			objectRecord := r.DnsRecordGenericObjectValue
+			if objectRecord.GetType() == "cname" {
+				list.Append(&schema.Resource{
+					Public:   true,
+					Provider: providerName,
+					DNSName:  recordName(objectRecord.GetName(), domain.GetName()),
+					ID:       d.id,
+					Service:  d.name(),
+				})
+				continue
+			}
+
 			if arrayRecord.GetType() != "a" && arrayRecord.GetType() != "aaaa" {
 				continue
 			}
@@ -53,7 +76,7 @@ func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error
 				resource := &schema.Resource{
 					Public:   true,
 					Provider: providerName,
-					DNSName:  fmt.Sprintf("%s.%s", arrayRecord.GetName(), domain.GetName()),
+					DNSName:  recordName(arrayRecord.GetName(), domain.GetName()),
 					ID:       d.id,
 					Service:  d.name(),
 				}
@@ -64,20 +87,6 @@ func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error
 				}
 				list.Append(resource)
 			}
-
-			// It's for normal records with one value
-			objectRecord := r.DnsRecordGenericObjectValue
-			if objectRecord.GetType() != "cname" {
-				continue
-			}
-
-			list.Append(&schema.Resource{
-				Public:   true,
-				Provider: providerName,
-				DNSName:  objectRecord.GetName(),
-				ID:       d.id,
-				Service:  d.name(),
-			})
 		}
 	}
 
