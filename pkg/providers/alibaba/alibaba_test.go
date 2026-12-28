@@ -154,6 +154,11 @@ func TestResourcesErrorDoesNotLeakCredentials(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "test-key-id")
 		assert.NotContains(t, err.Error(), "Signature")
+
+		err = (&Provider{id: "test", slbClient: client}).Verify(context.Background())
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "test-key-id")
+		assert.NotContains(t, err.Error(), "Signature")
 	}
 }
 

@@ -162,7 +162,7 @@ func (p *Provider) Verify(ctx context.Context) error {
 			return nil
 		}
 		if firstErr == nil {
-			firstErr = err
+			firstErr = redactErr(err)
 		}
 	}
 	if firstErr != nil {
