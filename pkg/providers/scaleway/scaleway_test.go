@@ -27,6 +27,8 @@ func newTestScalewayAPI(t *testing.T) *httptest.Server {
 				return
 			}
 			_, _ = w.Write([]byte(`{"ips":[{"address":"51.15.0.10"}],"total_count":2}`))
+		case "/instance/v1/zones/it-mil-3/ips":
+			_, _ = w.Write([]byte(`{"ips":[{"address":"51.114.0.12"}],"total_count":1}`))
 		case "/flexible-ip/v1alpha1/zones/fr-par-2/fips":
 			_, _ = w.Write([]byte(`{"flexible_ips":[{"ip_address":"51.159.0.20/32"}],"total_count":1}`))
 		case "/lb/v1/zones/nl-ams-1/ips":
@@ -78,6 +80,7 @@ func TestResources(t *testing.T) {
 	sort.Strings(got)
 	assert.Equal(t, []string{
 		"container ns1-app.functions.fnc.fr-par.scw.cloud",
+		"flexibleip 51.114.0.12",
 		"flexibleip 51.15.0.10",
 		"flexibleip 51.15.0.11",
 		"flexibleip 51.159.0.20",

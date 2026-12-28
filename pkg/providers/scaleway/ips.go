@@ -26,13 +26,14 @@ type ipProvider struct {
 func (d *ipProvider) GetFlexibleIPs(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	instanceErr := forEachLocality(d.instanceAPI.Zones(), func(zone scw.Zone) error {
+	// Zones() lacks it-mil-2 and it-mil-3, which the API serves
+	instanceErr := forEachLocality(scw.AllZones, func(zone scw.Zone) error {
 		resp, err := d.instanceAPI.ListIPs(&instance.ListIPsRequest{Zone: zone}, scw.WithAllPages(), scw.WithContext(ctx))
 		if err != nil {
 			return err
 		}
 		for _, ip := range resp.IPs {
-			list.Append(d.ipResource(ip.Address, "flexibleip"))
+			list.Append(ipResource(d.id, ip.Address, "flexibleip"))
 		}
 		return nil
 	})
@@ -43,7 +44,7 @@ func (d *ipProvider) GetFlexibleIPs(ctx context.Context) (*schema.Resources, err
 			return err
 		}
 		for _, ip := range resp.FlexibleIPs {
-			list.Append(d.ipResource(ip.IPAddress.IP, "flexibleip"))
+			list.Append(ipResource(d.id, ip.IPAddress.IP, "flexibleip"))
 		}
 		return nil
 	})
@@ -68,7 +69,7 @@ func (d *ipProvider) GetLoadBalancerIPs(ctx context.Context) (*schema.Resources,
 			return err
 		}
 		for _, ip := range resp.IPs {
-			list.Append(d.ipResource(net.ParseIP(ip.IPAddress), "lb"))
+			list.Append(ipResource(d.id, net.ParseIP(ip.IPAddress), "lb"))
 		}
 		return nil
 	})
@@ -78,10 +79,10 @@ func (d *ipProvider) GetLoadBalancerIPs(ctx context.Context) (*schema.Resources,
 	return list, nil
 }
 
-func (d *ipProvider) ipResource(ip net.IP, service string) *schema.Resource {
+func ipResource(id string, ip net.IP, service string) *schema.Resource {
 	resource := &schema.Resource{
 		Provider: providerName,
-		ID:       d.id,
+		ID:       id,
 		Public:   true,
 		Service:  service,
 	}
