@@ -11,7 +11,9 @@ import (
 )
 
 func TestResourcesReportsARefusedToken(t *testing.T) {
+	refused := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refused = true
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
@@ -21,8 +23,8 @@ func TestResourcesReportsARefusedToken(t *testing.T) {
 		t.Fatalf("could not create provider: %v", err)
 	}
 	provider.client.URL = server.URL
-	if _, err := provider.Resources(context.Background()); err == nil {
-		t.Error("expected an error for a refused token")
+	if _, err := provider.Resources(context.Background()); err == nil || !refused {
+		t.Errorf("got error %v (request received: %v), want the error of the refused token", err, refused)
 	}
 }
 

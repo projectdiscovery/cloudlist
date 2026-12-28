@@ -65,5 +65,5 @@ func TestResourcesReportsARefusedToken(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = (&Provider{client: client, id: "test"}).Resources(context.Background())
-	require.Error(t, err)
+	require.ErrorContains(t, err, "401 - Unauthorized")
 }

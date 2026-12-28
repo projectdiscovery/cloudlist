@@ -213,5 +213,5 @@ func TestResourcesReportsARefusedToken(t *testing.T) {
 	provider, err := New(schema.OptionBlock{nomadURL: server.URL})
 	require.NoError(t, err)
 	_, err = provider.Resources(context.Background())
-	require.Error(t, err)
+	require.ErrorContains(t, err, "response code: 403")
 }

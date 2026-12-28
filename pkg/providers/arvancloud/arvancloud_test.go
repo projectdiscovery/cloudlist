@@ -22,5 +22,5 @@ func TestResourcesReportsARefusedToken(t *testing.T) {
 	provider.client.GetConfig().Servers = r1c.ServerConfigurations{{URL: server.URL}}
 
 	_, err = provider.Resources(context.Background())
-	require.Error(t, err)
+	require.ErrorContains(t, err, "401 Unauthorized")
 }
