@@ -21,12 +21,12 @@ type Provider struct {
 
 // New creates a new provider client for consul resources API
 func New(options schema.OptionBlock) (*Provider, error) {
-	consulURL, ok := options.GetMetadata(consulURL)
+	address, ok := options.GetMetadata(consulURL)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: consulURL}
 	}
 
-	scheme, host, pathPrefix, err := parseAddress(consulURL)
+	scheme, host, pathPrefix, err := parseAddress(address)
 	if err != nil {
 		return nil, err
 	}

@@ -69,3 +69,26 @@ func TestNewRejectsBlockWithoutProvider(t *testing.T) {
 		t.Fatalf("error leaks a config value: %v", err)
 	}
 }
+
+// A constructor that keeps the value in a variable named like the key's
+// constant would report the empty value instead of the key.
+func TestMissingKeyIsNamed(t *testing.T) {
+	for name, keys := range map[string][]string{
+		"alibaba":    {"alibaba_region_id", "alibaba_access_key", "alibaba_access_key_secret"},
+		"arvancloud": {"api_key"},
+		"cloudflare": {"api_key", "email"},
+		"consul":     {"consul_url"},
+		"linode":     {"linode_personal_access_token"},
+		"nomad":      {"nomad_url"},
+		"openstack":  {"identity_endpoint", "domain_name", "tenant_name", "username", "password"},
+	} {
+		block := schema.OptionBlock{}
+		for _, key := range keys {
+			t.Run(name+" "+key, func(t *testing.T) {
+				_, err := nameToProvider(name, block)
+				require.EqualError(t, err, "no such key: "+key)
+			})
+			block[key] = "value"
+		}
+	}
+}

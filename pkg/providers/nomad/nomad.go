@@ -22,16 +22,16 @@ type Provider struct {
 
 // New creates a new provider client for nomad resources API
 func New(options schema.OptionBlock) (*Provider, error) {
-	nomadURL, ok := options.GetMetadata(nomadURL)
+	address, ok := options.GetMetadata(nomadURL)
 	if !ok {
 		return nil, &schema.ErrNoSuchKey{Name: nomadURL}
 	}
-	parsed, err := url.Parse(nomadURL)
+	parsed, err := url.Parse(address)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not parse nomad URL")
 	}
 	config := api.DefaultConfig()
-	config.Address = nomadURL
+	config.Address = address
 
 	if parsed.Scheme == "https" {
 		nomadCA, ok := options.GetMetadata(nomadCAFile)
