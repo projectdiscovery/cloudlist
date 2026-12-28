@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
@@ -101,6 +102,71 @@ func TestGetResourceErrorDoesNotLeakURLQuery(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "supersecret")
 	require.NotContains(t, err.Error(), "token=")
+}
+
+func newShortRetryProvider(timeout time.Duration, urls ...string) *serviceProvider {
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.RetryMax = 1
+	opts.RetryWaitMin = time.Millisecond
+	opts.RetryWaitMax = 2 * time.Millisecond
+	opts.Timeout = timeout
+	opts.NoAdjustTimeout = true
+	return &serviceProvider{client: retryablehttp.NewClient(opts), id: "test", urlList: urls}
+}
+
+func dropConnection(w http.ResponseWriter, r *http.Request) {
+	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+func requireNoSecrets(t *testing.T, p *serviceProvider, rawURL string, secrets ...string) {
+	t.Helper()
+	_, fetchErr := p.fetchSubdomains(context.Background(), rawURL)
+	require.Error(t, fetchErr)
+	_, err := p.GetResource(context.Background())
+	require.Error(t, err)
+	for _, e := range []error{fetchErr, err} {
+		for _, secret := range secrets {
+			require.NotContains(t, e.Error(), secret)
+		}
+	}
+}
+
+func TestErrorHidesURLOnOverallTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(500 * time.Millisecond)
+	}))
+	defer srv.Close()
+	u := srv.URL + "/list?token=timeoutsecret"
+	requireNoSecrets(t, newShortRetryProvider(100*time.Millisecond, u), u, "timeoutsecret", "token=")
+}
+
+func TestErrorHidesURLOnLastResponseAfterRetries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	u := srv.URL + "/list?token=lastsecret"
+	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "lastsecret", "token=")
+}
+
+func TestErrorHidesURLOnDroppedConnectionWithPassword(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(dropConnection))
+	defer srv.Close()
+	u := strings.Replace(srv.URL, "http://", "http://user:pw@", 1) + "/list?token=dropsecret"
+	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "dropsecret", "token=", "pw", "***")
+}
+
+func TestErrorHidesRedirectTargetURL(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(dropConnection))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/other?token=redirectsecret", http.StatusFound)
+	}))
+	defer srv.Close()
+	u := srv.URL + "/list"
+	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "redirectsecret", "token=")
 }
 
 func TestResourcesReportsAnUnreadableURL(t *testing.T) {
