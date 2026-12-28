@@ -204,3 +204,67 @@ func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 	_, err := (&Provider{client: client, urlList: []string{server.URL}}).Resources(context.Background())
 	require.ErrorContains(t, err, "404")
 }
+
+func TestCustomClientCheckRedirect(t *testing.T) {
+	newReq := func(raw string, headers map[string]string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		require.NoError(t, err)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+
+	t.Run("cross-host strips api key and keeps accept", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t", "Accept": "text/plain"})
+		next := newReq("https://other.example/v2", map[string]string{"X-API-Key": "s3cr3t", "Accept": "text/plain"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+		require.Equal(t, "text/plain", next.Header.Get("Accept"))
+	})
+
+	t.Run("same-host https to http strips api key and auth", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t", "Authorization": "Bearer s3cr3t"})
+		next := newReq("http://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t", "Authorization": "Bearer s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+		require.Empty(t, next.Header.Get("Authorization"))
+	})
+
+	t.Run("four-hop http-https-http-http strips headers", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		hop2 := newReq("https://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		hop3 := newReq("http://api.example.com/v3", nil)
+		next := newReq("http://api.example.com/v4", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first, hop2, hop3}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("same-host https redirect keeps headers", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://sub.api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Equal(t, "s3cr3t", next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("http to https upgrade keeps headers", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Equal(t, "s3cr3t", next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("zoned ipv6 is never a subdomain", func(t *testing.T) {
+		require.False(t, isDomainOrSubdomain("2001:db8::1%.api.example.com", "api.example.com"))
+		require.False(t, isDomainOrSubdomain("::1%25.api.example.com", "api.example.com"))
+	})
+
+	t.Run("stops after 10 redirects", func(t *testing.T) {
+		origin := newReq("https://api.example.com/v1", nil)
+		via := make([]*http.Request, 10)
+		for i := range via {
+			via[i] = origin
+		}
+		require.EqualError(t, checkRedirect(origin, via), "stopped after 10 redirects")
+	})
+}

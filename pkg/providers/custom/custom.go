@@ -2,8 +2,13 @@ package custom
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
 	"net/url"
 	"strings"
+
+	"golang.org/x/net/idna"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/gologger"
@@ -44,6 +49,9 @@ func New(block schema.OptionBlock) (*Provider, error) {
 	}
 
 	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+	if client.HTTPClient != nil {
+		client.HTTPClient.CheckRedirect = checkRedirect
+	}
 	return &Provider{client: client, id: options.Id, urlList: options.URLs, headerList: options.Headers, services: options.Services}, nil
 }
 
@@ -112,4 +120,60 @@ func (p *ProviderOptions) ParseOptionBlock(block schema.OptionBlock) error {
 		}
 	}
 	return nil
+}
+
+var redirectSafeHeaders = map[string]struct{}{
+	"Accept":          {},
+	"Accept-Encoding": {},
+	"Accept-Language": {},
+	"Content-Type":    {},
+	"User-Agent":      {},
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) == 0 || req.URL == nil || via[0].URL == nil {
+		return nil
+	}
+	if !isDowngraded(req, via) && isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return nil
+	}
+	for name := range req.Header {
+		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; !ok {
+			delete(req.Header, name)
+		}
+	}
+	return nil
+}
+
+func isDowngraded(req *http.Request, via []*http.Request) bool {
+	if strings.EqualFold(req.URL.Scheme, "https") {
+		return false
+	}
+	for _, hop := range via {
+		if hop.URL != nil && strings.EqualFold(hop.URL.Scheme, "https") {
+			return true
+		}
+	}
+	return false
+}
+
+func isDomainOrSubdomain(sub, parent string) bool {
+	sub, parent = normalizeHost(sub), normalizeHost(parent)
+	if sub == parent {
+		return true
+	}
+	if strings.ContainsAny(sub, ":%") || net.ParseIP(parent) != nil || net.ParseIP(sub) != nil {
+		return false
+	}
+	return strings.HasSuffix(sub, "."+parent)
+}
+
+func normalizeHost(host string) string {
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
