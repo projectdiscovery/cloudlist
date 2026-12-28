@@ -148,7 +148,14 @@ func TestErrorHidesURLOnLastResponseAfterRetries(t *testing.T) {
 	}))
 	defer srv.Close()
 	u := srv.URL + "/list?token=lastsecret"
-	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "lastsecret", "token=")
+	p := newShortRetryProvider(time.Second, u)
+	// the default policy doesn't retry a 503, so it never gives up with the URL
+	p.client.CheckRetry = func(_ context.Context, resp *http.Response, err error) (bool, error) {
+		return resp != nil && resp.StatusCode == http.StatusServiceUnavailable, err
+	}
+	requireNoSecrets(t, p, u, "lastsecret", "token=")
+	_, err := p.fetchSubdomains(context.Background(), u)
+	require.ErrorContains(t, err, "giving up after 2 attempts")
 }
 
 func TestErrorHidesURLOnDroppedConnectionWithPassword(t *testing.T) {
@@ -167,6 +174,21 @@ func TestErrorHidesRedirectTargetURL(t *testing.T) {
 	defer srv.Close()
 	u := srv.URL + "/list"
 	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "redirectsecret", "token=")
+}
+
+func TestErrorHidesMalformedRedirectTarget(t *testing.T) {
+	for _, location := range []string{
+		"http://target.invalid/pathsecret%zz?token=redirectsecret",
+		"/pathsecret%zz?token=redirectsecret",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+		}))
+		u := srv.URL + "/list"
+		requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "pathsecret", "redirectsecret", "token=")
+		srv.Close()
+	}
 }
 
 func TestResourcesReportsAnUnreadableURL(t *testing.T) {

@@ -141,6 +141,10 @@ func redactReqURL(err error, reqURL, raw string) error {
 func redactErr(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
+		// this one quotes the redirect target, which can hold a token too
+		if strings.HasPrefix(ue.Err.Error(), "failed to parse Location header") {
+			return errors.New("failed to parse Location header")
+		}
 		return ue.Err
 	}
 	return err
