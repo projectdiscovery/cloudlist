@@ -25,7 +25,7 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	id, _ := options.GetMetadata("id")
 	apiToken, ok := options.GetMetadata(apiToken)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiToken}
+		return nil, &schema.ErrNoSuchKey{Name: "api_key"}
 	}
 
 	configuration := r1c.NewConfiguration()

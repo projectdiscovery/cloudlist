@@ -44,7 +44,7 @@ func (p *Provider) Services() []string {
 func New(options schema.OptionBlock) (*Provider, error) {
 	token, ok := options.GetMetadata(apiToken)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiToken}
+		return nil, &schema.ErrNoSuchKey{Name: "dnssimple_api_token"}
 	}
 	id, _ := options.GetMetadata("id")
 

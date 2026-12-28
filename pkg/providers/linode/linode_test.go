@@ -80,3 +80,14 @@ func TestResourcesServiceFilter(t *testing.T) {
 	require.Len(t, resources.Items, 1)
 	assert.Equal(t, "abc123.us-east-1.linodelke.net", resources.Items[0].DNSName)
 }
+
+func TestNewMissingAPIKeyNamesKey(t *testing.T) {
+	_, err := New(schema.OptionBlock{})
+	if err == nil {
+		t.Fatal("expected missing API key error")
+	}
+	const want = "no such key: linode_personal_access_token"
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}

@@ -19,7 +19,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	accessKey, ok := options.GetMetadata(apiAccessToken)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiAccessToken}
+		return nil, &schema.ErrNoSuchKey{Name: "vercel_api_token"}
 	}
 	teamID, _ := options.GetMetadata(apiTeamID)
 

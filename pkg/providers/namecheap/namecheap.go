@@ -28,11 +28,11 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	key, ok := options.GetMetadata(apiKey)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiKey}
+		return nil, &schema.ErrNoSuchKey{Name: "namecheap_api_key"}
 	}
 	user, ok := options.GetMetadata(userName)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: userName}
+		return nil, &schema.ErrNoSuchKey{Name: "namecheap_user_name"}
 	}
 
 	id, _ := options.GetMetadata("id")

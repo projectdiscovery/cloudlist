@@ -23,7 +23,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	token, ok := options.GetMetadata(apiKey)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiKey}
+		return nil, &schema.ErrNoSuchKey{Name: "digitalocean_token"}
 	}
 	id, _ := options.GetMetadata("id")
 

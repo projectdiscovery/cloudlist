@@ -23,7 +23,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	consulURL, ok := options.GetMetadata(consulURL)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: consulURL}
+		return nil, &schema.ErrNoSuchKey{Name: "consul_url"}
 	}
 
 	scheme, host, pathPrefix, err := parseAddress(consulURL)
@@ -39,15 +39,15 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	if scheme == "https" {
 		consulCA, ok := options.GetMetadata(consulCAFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: consulCAFile}
+			return nil, &schema.ErrNoSuchKey{Name: "consul_ca_file"}
 		}
 		consulCert, ok := options.GetMetadata(consulCertFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: consulCertFile}
+			return nil, &schema.ErrNoSuchKey{Name: "consul_cert_file"}
 		}
 		consulKey, ok := options.GetMetadata(consulKeyFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: consulKeyFile}
+			return nil, &schema.ErrNoSuchKey{Name: "consul_key_file"}
 		}
 
 		// Let the consul client build the transport from its TLS settings so

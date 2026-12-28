@@ -42,15 +42,15 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	regionID, ok := options.GetMetadata(regionID)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: regionID}
+		return nil, &schema.ErrNoSuchKey{Name: "alibaba_region_id"}
 	}
 	accessKeyID, ok := options.GetMetadata(accessKeyID)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: accessKeyID}
+		return nil, &schema.ErrNoSuchKey{Name: "alibaba_access_key"}
 	}
 	accessKeySecret, ok := options.GetMetadata(accessKeySecret)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: accessKeySecret}
+		return nil, &schema.ErrNoSuchKey{Name: "alibaba_access_key_secret"}
 	}
 
 	id, _ := options.GetMetadata("id")

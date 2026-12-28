@@ -37,27 +37,27 @@ func New(options schema.OptionBlock) (*Provider, error) {
 
 	identityEndpoint, ok := options.GetMetadata(identityEndpoint)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: identityEndpoint}
+		return nil, &schema.ErrNoSuchKey{Name: "identity_endpoint"}
 	}
 
 	domainName, ok := options.GetMetadata(domainName)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: domainName}
+		return nil, &schema.ErrNoSuchKey{Name: "domain_name"}
 	}
 
 	tenantName, ok := options.GetMetadata(tenantName)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: tenantName}
+		return nil, &schema.ErrNoSuchKey{Name: "tenant_name"}
 	}
 
 	username, ok := options.GetMetadata(username)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: username}
+		return nil, &schema.ErrNoSuchKey{Name: "username"}
 	}
 
 	password, ok := options.GetMetadata(password)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: password}
+		return nil, &schema.ErrNoSuchKey{Name: "password"}
 	}
 
 	opts := gophercloud.AuthOptions{

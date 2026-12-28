@@ -43,11 +43,11 @@ func New(options schema.OptionBlock) (*Provider, error) {
 
 	accessKey, ok := options.GetMetadata(apiAccessKey)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiAccessKey}
+		return nil, &schema.ErrNoSuchKey{Name: "api_key"}
 	}
 	apiEmail, ok := options.GetMetadata(apiEmail)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiEmail}
+		return nil, &schema.ErrNoSuchKey{Name: "email"}
 	}
 
 	// Construct a new API object

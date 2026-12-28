@@ -25,7 +25,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	token, ok := options.GetMetadata(authToken)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: authToken}
+		return nil, &schema.ErrNoSuchKey{Name: "auth_token"}
 	}
 
 	id, _ := options.GetMetadata("id")

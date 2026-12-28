@@ -27,7 +27,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	apiKey, ok := options.GetMetadata(apiKey)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiKey}
+		return nil, &schema.ErrNoSuchKey{Name: "linode_personal_access_token"}
 	}
 	id, _ := options.GetMetadata("id")
 

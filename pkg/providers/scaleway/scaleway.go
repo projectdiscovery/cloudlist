@@ -27,11 +27,11 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	accessKey, ok := options.GetMetadata(apiAccessKey)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiAccessKey}
+		return nil, &schema.ErrNoSuchKey{Name: "scaleway_access_key"}
 	}
 	accessToken, ok := options.GetMetadata(apiAccessToken)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: apiAccessToken}
+		return nil, &schema.ErrNoSuchKey{Name: "scaleway_access_token"}
 	}
 	id, _ := options.GetMetadata("id")
 	services := options.ResolveServices(Services)

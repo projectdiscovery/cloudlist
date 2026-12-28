@@ -24,7 +24,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	nomadURL, ok := options.GetMetadata(nomadURL)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: nomadURL}
+		return nil, &schema.ErrNoSuchKey{Name: "nomad_url"}
 	}
 	parsed, err := url.Parse(nomadURL)
 	if err != nil {
@@ -36,15 +36,15 @@ func New(options schema.OptionBlock) (*Provider, error) {
 	if parsed.Scheme == "https" {
 		nomadCA, ok := options.GetMetadata(nomadCAFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: nomadCAFile}
+			return nil, &schema.ErrNoSuchKey{Name: "nomad_ca_file"}
 		}
 		nomadCert, ok := options.GetMetadata(nomadCertFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: nomadCertFile}
+			return nil, &schema.ErrNoSuchKey{Name: "nomad_cert_file"}
 		}
 		nomadKey, ok := options.GetMetadata(nomadKeyFile)
 		if !ok {
-			return nil, &schema.ErrNoSuchKey{Name: nomadKeyFile}
+			return nil, &schema.ErrNoSuchKey{Name: "nomad_key_file"}
 		}
 		config.TLSConfig.CACert = nomadCA
 		config.TLSConfig.ClientCert = nomadCert

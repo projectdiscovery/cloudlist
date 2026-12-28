@@ -24,7 +24,7 @@ type Provider struct {
 func New(options schema.OptionBlock) (*Provider, error) {
 	StatePathFile, ok := options.GetMetadata(statePathFile)
 	if !ok {
-		return nil, &schema.ErrNoSuchKey{Name: statePathFile}
+		return nil, &schema.ErrNoSuchKey{Name: "tf_state_file"}
 	}
 	id, _ := options.GetMetadata("id")
 
