@@ -63,7 +63,8 @@ func (d *ipProvider) GetFlexibleIPs(ctx context.Context) (*schema.Resources, err
 func (d *ipProvider) GetLoadBalancerIPs(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	err := forEachLocality(d.lbAPI.Zones(), func(zone scw.Zone) error {
+	// Zones() lacks the Milan zones, which the API serves
+	err := forEachLocality(scw.AllZones, func(zone scw.Zone) error {
 		resp, err := d.lbAPI.ListIPs(&lb.ZonedAPIListIPsRequest{Zone: zone}, scw.WithAllPages(), scw.WithContext(ctx))
 		if err != nil {
 			return err
