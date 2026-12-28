@@ -2,12 +2,15 @@ package custom
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
@@ -207,7 +210,7 @@ func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 
 func TestCustomClientCheckRedirect(t *testing.T) {
 	newReq := func(raw string, headers map[string]string) *http.Request {
-		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, raw, nil)
 		require.NoError(t, err)
 		for k, v := range headers {
 			r.Header.Set(k, v)
@@ -267,4 +270,62 @@ func TestCustomClientCheckRedirect(t *testing.T) {
 		}
 		require.EqualError(t, checkRedirect(origin, via), "stopped after 10 redirects")
 	})
+}
+
+type http2StatusLineOnce struct {
+	net.Listener
+	answered atomic.Bool
+}
+
+func (l *http2StatusLineOnce) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || !l.answered.CompareAndSwap(false, true) {
+			return c, err
+		}
+		_, _ = c.Read(make([]byte, 4096))
+		_, _ = c.Write([]byte("HTTP/2 200 OK\r\nContent-Length: 0\r\n\r\n"))
+		_ = c.Close()
+	}
+}
+
+func TestCustomClientFallbackRedirectStripsHeaders(t *testing.T) {
+	gotAPIKey := make(chan string, 1)
+	gotAccept := make(chan string, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey <- r.Header.Get("X-API-Key")
+		gotAccept <- r.Header.Get("Accept")
+		_, _ = w.Write([]byte("ok\n"))
+	}))
+	defer target.Close()
+
+	_, targetPort, err := net.SplitHostPort(target.Listener.Addr().String())
+	require.NoError(t, err)
+	crossHostURL := "http://localhost:" + targetPort + "/final"
+
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, crossHostURL, http.StatusFound)
+	}))
+	onceLn := &http2StatusLineOnce{Listener: origin.Listener}
+	origin.Listener = onceLn
+	origin.Start()
+	defer origin.Close()
+
+	provider, err := New(schema.OptionBlock{})
+	require.NoError(t, err)
+	defer provider.client.HTTPClient.CloseIdleConnections()
+	defer provider.client.HTTPClient2.CloseIdleConnections()
+
+	req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-API-Key", "s3cr3t")
+	req.Header.Set("Accept", "text/plain")
+
+	resp, err := provider.client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.True(t, onceLn.answered.Load(), "expected fallback path to trigger")
+	require.Empty(t, <-gotAPIKey)
+	require.Equal(t, "text/plain", <-gotAccept)
 }

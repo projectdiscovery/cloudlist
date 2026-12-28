@@ -52,6 +52,9 @@ func New(block schema.OptionBlock) (*Provider, error) {
 	if client.HTTPClient != nil {
 		client.HTTPClient.CheckRedirect = checkRedirect
 	}
+	if client.HTTPClient2 != nil {
+		client.HTTPClient2.CheckRedirect = checkRedirect
+	}
 	return &Provider{client: client, id: options.Id, urlList: options.URLs, headerList: options.Headers, services: options.Services}, nil
 }
 
