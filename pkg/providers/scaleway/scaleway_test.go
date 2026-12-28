@@ -118,6 +118,71 @@ func TestResourcesReportsFailedServices(t *testing.T) {
 	assert.Len(t, resources.Items, 1)
 }
 
+func TestInstancesKeptWhenAZoneFails(t *testing.T) {
+	servers := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/zones/nl-ams-1/") {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"failed"}`))
+			return
+		}
+		for zone, ip := range servers {
+			if strings.Contains(r.URL.Path, "/zones/"+zone+"/") {
+				_, _ = w.Write([]byte(`{"servers":[{"public_ip":{"address":"` + ip + `"}}],"total_count":1}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := scw.NewClient(
+		scw.WithAuth("SCWXXXXXXXXXXXXXXXXX", "11111111-1111-1111-1111-111111111111"),
+		scw.WithAPIURL(server.URL),
+	)
+	require.NoError(t, err)
+	provider := &Provider{client: client, services: schema.ServiceMap{"instance": {}}}
+
+	// nothing found and a zone that failed is not an empty account
+	_, err = provider.Resources(context.Background())
+	assert.ErrorContains(t, err, "nl-ams-1")
+
+	// one zone before the failing one, one after it
+	servers["fr-par-1"] = "51.15.0.10"
+	servers["pl-waw-1"] = "51.15.0.11"
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	var got []string
+	for _, item := range resources.Items {
+		got = append(got, item.PublicIPv4)
+	}
+	assert.ElementsMatch(t, []string{"51.15.0.10", "51.15.0.11"}, got)
+}
+
+func TestInstancesReportACancelledListing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/zones/fr-par-1/") {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"servers":[{"public_ip":{"address":"51.15.0.10"}}],"total_count":1}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := scw.NewClient(
+		scw.WithAuth("SCWXXXXXXXXXXXXXXXXX", "11111111-1111-1111-1111-111111111111"),
+		scw.WithAPIURL(server.URL),
+	)
+	require.NoError(t, err)
+
+	provider := &Provider{client: client, services: schema.ServiceMap{"instance": {}}}
+	_, err = provider.Resources(ctx)
+	require.ErrorContains(t, err, context.Canceled.Error())
+}
+
 func TestFlexibleIPsKeptWhenMetalListingFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
