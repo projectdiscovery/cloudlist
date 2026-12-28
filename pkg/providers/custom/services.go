@@ -65,7 +65,8 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (map[string]struct{}, error) {
 	req, err := retryablehttp.NewRequestWithContext(ctx, "GET", urlStr, nil)
 	if err != nil {
-		return nil, err
+		// the error repeats the URL
+		return nil, errors.New("invalid url")
 	}
 	for k, v := range d.headerList {
 		req.Header.Set(k, v)

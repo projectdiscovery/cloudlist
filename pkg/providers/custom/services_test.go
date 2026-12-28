@@ -191,6 +191,11 @@ func TestErrorHidesMalformedRedirectTarget(t *testing.T) {
 	}
 }
 
+func TestErrorHidesURLWithInvalidScheme(t *testing.T) {
+	u := "htps://user:pwsecret@example.com/pathsecret?token=querysecret"
+	requireNoSecrets(t, newShortRetryProvider(time.Second, u), u, "pwsecret", "pathsecret", "querysecret")
+}
+
 func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
