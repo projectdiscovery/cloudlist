@@ -2,6 +2,7 @@ package heroku
 
 import (
 	"context"
+	"net/url"
 
 	heroku "github.com/heroku/heroku-go/v5"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
@@ -34,8 +35,13 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 			isPublic = !(*app.InternalRouting)
 		}
 
+		dnsName := app.WebURL
+		if parsed, err := url.Parse(app.WebURL); err == nil && parsed.Hostname() != "" {
+			dnsName = parsed.Hostname()
+		}
+
 		list.Append(&schema.Resource{
-			DNSName:  app.WebURL,
+			DNSName:  dnsName,
 			Public:   isPublic,
 			ID:       d.id,
 			Provider: providerName,

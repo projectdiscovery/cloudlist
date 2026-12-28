@@ -41,3 +41,28 @@ func TestProvidersKeepTheirOwnTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestResourcesUseApplicationHostname(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"app-1","web_url":"https://example-0123456789ab.herokuapp.com/"}]`))
+	}))
+	defer server.Close()
+
+	provider, err := New(schema.OptionBlock{apiKey: "token", "id": "heroku"})
+	if err != nil {
+		t.Fatalf("could not create provider: %v", err)
+	}
+	provider.client.URL = server.URL
+
+	resources, err := provider.Resources(context.Background())
+	if err != nil {
+		t.Fatalf("could not list resources: %v", err)
+	}
+	if len(resources.Items) != 1 {
+		t.Fatalf("got %d resources, want 1", len(resources.Items))
+	}
+	if got, want := resources.Items[0].DNSName, "example-0123456789ab.herokuapp.com"; got != want {
+		t.Fatalf("DNSName = %q, want %q", got, want)
+	}
+}
