@@ -163,7 +163,7 @@ func TestInstancesReportACancelledListing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/zones/fr-par-1/") {
+		if strings.HasSuffix(r.URL.Path, "/zones/fr-par-2/servers") {
 			cancel()
 			<-r.Context().Done()
 			return
