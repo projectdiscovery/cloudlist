@@ -289,6 +289,21 @@ func (l *http2StatusLineOnce) Accept() (net.Conn, error) {
 	}
 }
 
+type rewriteHostTransport struct {
+	from string
+	to   string
+	base http.RoundTripper
+}
+
+func (rt rewriteHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == rt.from {
+		clone := req.Clone(req.Context())
+		clone.URL.Host = rt.to
+		return rt.base.RoundTrip(clone)
+	}
+	return rt.base.RoundTrip(req)
+}
+
 func TestCustomClientFallbackRedirectStripsHeaders(t *testing.T) {
 	gotAPIKey := make(chan string, 1)
 	gotAccept := make(chan string, 1)
@@ -299,12 +314,8 @@ func TestCustomClientFallbackRedirectStripsHeaders(t *testing.T) {
 	}))
 	defer target.Close()
 
-	_, targetPort, err := net.SplitHostPort(target.Listener.Addr().String())
-	require.NoError(t, err)
-	crossHostURL := "http://localhost:" + targetPort + "/final"
-
 	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, crossHostURL, http.StatusFound)
+		http.Redirect(w, r, "http://other.invalid/final", http.StatusFound)
 	}))
 	onceLn := &http2StatusLineOnce{Listener: origin.Listener}
 	origin.Listener = onceLn
@@ -315,6 +326,13 @@ func TestCustomClientFallbackRedirectStripsHeaders(t *testing.T) {
 	require.NoError(t, err)
 	defer provider.client.HTTPClient.CloseIdleConnections()
 	defer provider.client.HTTPClient2.CloseIdleConnections()
+
+	// Rewrite the redirected host only at transport level so CheckRedirect still
+	// observes a cross-host redirect without relying on DNS or extra loopback IPs.
+	targetHost := target.Listener.Addr().String()
+	for _, c := range []*http.Client{provider.client.HTTPClient, provider.client.HTTPClient2} {
+		c.Transport = rewriteHostTransport{from: "other.invalid", to: targetHost, base: c.Transport}
+	}
 
 	req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
 	require.NoError(t, err)
