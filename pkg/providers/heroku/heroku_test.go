@@ -2,6 +2,7 @@ package heroku
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,10 +12,9 @@ import (
 )
 
 func TestResourcesReportsARefusedToken(t *testing.T) {
-	refused := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		refused = true
 		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"id":"unauthorized","message":"Invalid credentials provided."}`))
 	}))
 	defer server.Close()
 
@@ -23,8 +23,10 @@ func TestResourcesReportsARefusedToken(t *testing.T) {
 		t.Fatalf("could not create provider: %v", err)
 	}
 	provider.client.URL = server.URL
-	if _, err := provider.Resources(context.Background()); err == nil || !refused {
-		t.Errorf("got error %v (request received: %v), want the error of the refused token", err, refused)
+	_, err = provider.Resources(context.Background())
+	var apiErr heroku.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+		t.Errorf("got error %v, want the 401 of the refused token", err)
 	}
 }
 
