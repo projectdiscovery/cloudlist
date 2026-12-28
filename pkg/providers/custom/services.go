@@ -65,7 +65,8 @@ func (d *serviceProvider) GetResource(ctx context.Context) (*schema.Resources, e
 func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (map[string]struct{}, error) {
 	req, err := retryablehttp.NewRequestWithContext(ctx, "GET", urlStr, nil)
 	if err != nil {
-		return nil, err
+		// the error repeats the URL
+		return nil, errors.New("invalid url")
 	}
 	for k, v := range d.headerList {
 		req.Header.Set(k, v)
@@ -73,7 +74,7 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 
 	response, err := d.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redactReqURL(err, req.String(), urlStr)
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
@@ -119,10 +120,32 @@ func redactURL(raw string) string {
 	return u.Scheme + "://" + u.Host
 }
 
+// redactReqURL drops the *url.Error with every URL in it first, then replaces
+// the request URL in the text that is left: the timeout and last-response
+// errors of retryablehttp carry the request URL as plain text.
+func redactReqURL(err error, reqURL, raw string) error {
+	err = redactErr(err)
+	msg := err.Error()
+	redacted := msg
+	for _, u := range []string{reqURL, raw} {
+		if u != "" {
+			redacted = strings.ReplaceAll(redacted, u, redactURL(raw))
+		}
+	}
+	if redacted == msg {
+		return err
+	}
+	return errors.New(redacted)
+}
+
 // redactErr drops the request URL that net/http embeds in transport errors.
 func redactErr(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
+		// this one quotes the redirect target, which can hold a token too
+		if strings.HasPrefix(ue.Err.Error(), "failed to parse Location header") {
+			return errors.New("failed to parse Location header")
+		}
 		return ue.Err
 	}
 	return err

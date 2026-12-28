@@ -149,8 +149,10 @@ const (
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	provider := &resourceProvider{client: p.client, id: p.id}
-	if resources, err := provider.GetResource(ctx); err == nil {
-		finalResources.Merge(resources)
+	resources, err := provider.GetResource(ctx)
+	if err != nil {
+		return nil, err
 	}
+	finalResources.Merge(resources)
 	return finalResources, nil
 }

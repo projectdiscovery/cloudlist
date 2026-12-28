@@ -60,9 +60,11 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 
 	if p.services.Has("dns") {
 		dnsProvider := &dnsProvider{id: p.id, client: p.client}
-		if resources, err := dnsProvider.GetResource(ctx); err == nil {
-			finalResources.Merge(resources)
+		resources, err := dnsProvider.GetResource(ctx)
+		if err != nil {
+			return nil, err
 		}
+		finalResources.Merge(resources)
 	}
 	return finalResources, nil
 }

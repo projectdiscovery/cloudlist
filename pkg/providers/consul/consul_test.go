@@ -360,9 +360,8 @@ func TestHTTPSVerifiesServerCertificate(t *testing.T) {
 				requireEveryInstance(t, provider)
 				return
 			}
-			resources, err := provider.Resources(context.Background())
-			require.NoError(t, err)
-			require.Empty(t, resources.Items)
+			_, err = provider.Resources(context.Background())
+			require.ErrorContains(t, err, "certificate")
 			require.Empty(t, server.requested(), "no request may reach a server with an untrusted certificate")
 		})
 	}

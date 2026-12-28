@@ -66,9 +66,11 @@ func (p *Provider) Services() []string {
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	serviceProvider := &serviceProvider{client: p.client, id: p.id, urlList: p.urlList, headerList: p.headerList}
-	if services, err := serviceProvider.GetResource(ctx); err == nil {
-		finalResources.Merge(services)
+	services, err := serviceProvider.GetResource(ctx)
+	if err != nil {
+		return nil, err
 	}
+	finalResources.Merge(services)
 	return finalResources, nil
 }
 
