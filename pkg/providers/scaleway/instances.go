@@ -2,6 +2,7 @@ package scaleway
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/scaleway/scaleway-sdk-go/api/instance/v1"
@@ -21,6 +22,7 @@ func (d *instanceProvider) name() string {
 // GetInstances returns all the instances in the store for a provider.
 func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
+	var firstErr error
 
 	for _, zone := range scw.AllZones {
 		req := &instance.ListServersRequest{
@@ -28,7 +30,13 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 		}
 		resp, err := d.instanceAPI.ListServers(req, scw.WithAllPages(), scw.WithContext(ctx))
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("zone %s: %w", zone, err)
+			}
+			continue
 		}
 
 		for _, server := range resp.Servers {
@@ -60,5 +68,8 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 			})
 		}
 	}
-	return list, nil
+	if len(list.Items) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return list, firstErr
 }

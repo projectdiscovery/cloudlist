@@ -87,3 +87,27 @@ func TestResourcesServiceFilter(t *testing.T) {
 	assert.Len(t, byService, 1)
 	assert.Len(t, byService["primaryip"], 2)
 }
+
+func TestResourcesReportsFailedServices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/primary_ips" {
+			_, _ = w.Write([]byte(fakeResponses[r.URL.Path]))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error": {"code": "unauthorized", "message": "unable to authenticate"}}`))
+	}))
+	t.Cleanup(server.Close)
+	provider := &Provider{client: hetzner.NewClient(hetzner.WithToken("test"), hetzner.WithEndpoint(server.URL))}
+
+	provider.services = schema.ServiceMap{"instance": {}, "floatingip": {}}
+	_, err := provider.Resources(context.Background())
+	require.ErrorContains(t, err, "unable to authenticate")
+
+	// one readable service is enough
+	provider.services = schema.ServiceMap{"instance": {}, "primaryip": {}}
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, resources.Items, 2)
+}
