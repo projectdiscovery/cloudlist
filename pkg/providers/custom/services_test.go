@@ -252,3 +252,15 @@ func TestGetResourceNormalisesURLinesTheSameWayAsBareOnes(t *testing.T) {
 	names := dnsNames(t, newTestProvider(srv.URL))
 	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net"}, names)
 }
+
+// A punycode label carries hyphens, so the name must survive intact instead of
+// being cut at the first one.
+func TestGetResourceKeepsPunycodeNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.xn--p1ai\napi.example.xn--p1ai\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.xn--p1ai"}, names)
+}

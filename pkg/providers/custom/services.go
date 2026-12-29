@@ -25,7 +25,7 @@ type serviceProvider struct {
 // The host is the capture group, so the scheme of a URL line is not part of the
 // name that reaches the inventory: a name carrying "https://" is not a hostname
 // for anything downstream and does not deduplicate against the bare name.
-var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?)\b`)
+var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2}[a-z0-9-]*[a-z0-9](?:\.[a-z]{2}[a-z0-9-]*[a-z0-9])?)\b`)
 
 // GetResource returns all the resources in the store for a provider.
 // A URL that cannot be fetched is reported and skipped, so one dead endpoint
@@ -107,11 +107,12 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		// https://token.private.example@api.example.com is a credential, not an
 		// asset, so only the hostname is read from it.
 		if parsed, err := url.Parse(line); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-			// The capture, not the hostname as written: a trailing dot or a
-			// wildcard label would otherwise keep the name from deduplicating
-			// against the same host on a bare line.
-			if match := re.FindStringSubmatch(parsed.Hostname()); match != nil {
-				subdomainSet[strings.ToLower(match[1])] = struct{}{}
+			// A wildcard label and a trailing dot are not part of the name, and
+			// both would otherwise keep it from deduplicating against the same
+			// host on a bare line. Nothing else of the hostname is touched.
+			host := strings.TrimSuffix(strings.TrimPrefix(parsed.Hostname(), "*."), ".")
+			if re.MatchString(host) {
+				subdomainSet[strings.ToLower(host)] = struct{}{}
 			}
 			continue
 		}
