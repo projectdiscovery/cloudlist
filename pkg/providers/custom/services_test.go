@@ -355,6 +355,8 @@ func TestGetResourceUserinfoCannotReachTheInventory(t *testing.T) {
 func TestGetResourceParsesURLinesBeforeDecoding(t *testing.T) {
 	cases := map[string][]string{
 		"https://token.private.example%2Fsecret@api.example.com": {"api.example.com"},
+		"https://token.private.example%40secret@api.example.com": {"api.example.com"},
+		"https://user%40private.example@api.example.com":         {"api.example.com"},
 		"%68ttps://api.example.com":                              {"api.example.com"},
 	}
 	for line, want := range cases {
