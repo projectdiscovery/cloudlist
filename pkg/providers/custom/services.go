@@ -98,14 +98,11 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		if line == "" {
 			continue
 		}
-		// QueryUnescape returns an empty string on an invalid escape, which
-		// used to drop the whole line; keep the raw line in that case
-		if unescaped, err := url.QueryUnescape(line); err == nil {
-			line = unescaped
-		}
 		// A line that is a URL names one host, its own: the userinfo of
 		// https://token.private.example@api.example.com is a credential, not an
-		// asset, so only the hostname is read from it.
+		// asset, so only the hostname is read from it. The raw line is parsed,
+		// because decoding it first would let an encoded separator end the
+		// authority early and turn the userinfo into the host.
 		if parsed, err := url.Parse(line); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 			// A wildcard label and a trailing dot are not part of the name, and
 			// both would otherwise keep it from deduplicating against the same
@@ -115,6 +112,11 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 				subdomainSet[strings.ToLower(host)] = struct{}{}
 			}
 			continue
+		}
+		// QueryUnescape returns an empty string on an invalid escape, which
+		// used to drop the whole line; keep the raw line in that case
+		if unescaped, err := url.QueryUnescape(line); err == nil {
+			line = unescaped
 		}
 		// A token that carries userinfo, with or without a password, names only
 		// the host after its last @: everything before it is a credential, and

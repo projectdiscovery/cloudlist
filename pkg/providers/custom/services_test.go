@@ -349,3 +349,20 @@ func TestGetResourceUserinfoCannotReachTheInventory(t *testing.T) {
 		require.ElementsMatch(t, want, names, "line %q", line)
 	}
 }
+
+// A percent-encoded separator in the userinfo must not end the authority: the
+// host is the one the URL names, not the credential before it.
+func TestGetResourceParsesURLinesBeforeDecoding(t *testing.T) {
+	cases := map[string][]string{
+		"https://token.private.example%2Fsecret@api.example.com": {"api.example.com"},
+		"%68ttps://api.example.com":                              {"api.example.com"},
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, want, names, "line %q", line)
+	}
+}
