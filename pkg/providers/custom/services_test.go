@@ -285,3 +285,27 @@ func TestGetResourceKeepsTwoCharacterSuffixes(t *testing.T) {
 		require.ElementsMatch(t, []string{want}, names, "line %q", line)
 	}
 }
+
+// The shapes a list line comes in, so a change to the pattern cannot quietly
+// drop a suffix, cut a name short or keep a delimiter.
+func TestGetResourceNameShapes(t *testing.T) {
+	cases := map[string]string{
+		"api.example.io":                   "api.example.io",
+		"api.example.co.uk":                "api.example.co.uk",
+		"a.b.c.example.com":                "a.b.c.example.com",
+		"api.example.travel":               "api.example.travel",
+		"api-1.example.com":                "api-1.example.com",
+		"123.example.com":                  "123.example.com",
+		"sub.domain.example.museum":        "sub.domain.example.museum",
+		"https://api.example.com/path?q=1": "api.example.com",
+		"api.example.com:443":              "api.example.com",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}
