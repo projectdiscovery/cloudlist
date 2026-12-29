@@ -53,7 +53,7 @@ func (k *K8sServiceProvider) GetResource(ctx context.Context) (*schema.Resources
 				Service:     "external_ip",
 			})
 		}
-		for _, ip := range service.Spec.ClusterIPs {
+		for _, ip := range serviceClusterIPs(service) {
 			if ip == "None" {
 				continue
 			}
@@ -67,4 +67,20 @@ func (k *K8sServiceProvider) GetResource(ctx context.Context) (*schema.Resources
 		}
 	}
 	return list, nil
+}
+
+// serviceClusterIPs returns the addresses a service is reachable on inside the
+// cluster. The clusterIPs field was added in Kubernetes 1.20; older API
+// servers, and some managed or proxied ones, populate only the singular
+// clusterIP field, so fall back to it when the list is empty. Without the
+// fallback every ClusterIP service address on such a cluster is dropped
+// silently, which leaves the inventory short with no error to notice.
+func serviceClusterIPs(service v1.Service) []string {
+	if len(service.Spec.ClusterIPs) > 0 {
+		return service.Spec.ClusterIPs
+	}
+	if service.Spec.ClusterIP != "" {
+		return []string{service.Spec.ClusterIP}
+	}
+	return nil
 }

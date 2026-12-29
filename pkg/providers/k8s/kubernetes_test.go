@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -87,4 +89,71 @@ func TestNewDefaultKubeconfigNotFound(t *testing.T) {
 
 	_, err := New(schema.OptionBlock{"use_default_kubeconfig": "true"})
 	require.ErrorContains(t, err, "no kubeconfig found")
+}
+
+// A service that carries only the singular clusterIP field must still be
+// listed. The clusterIPs list was added in Kubernetes 1.20, and an API server
+// that predates it, or a managed one that leaves the list empty, returns only
+// clusterIP; reading the list alone drops every ClusterIP service address on
+// such a cluster without an error.
+func TestServiceProviderListsServiceWithOnlyClusterIPField(t *testing.T) {
+	provider := &K8sServiceProvider{
+		id: "test",
+		serviceClient: &corev1.ServiceList{Items: []corev1.Service{
+			{
+				Spec: corev1.ServiceSpec{
+					Type:      corev1.ServiceTypeClusterIP,
+					ClusterIP: "10.0.0.99",
+				},
+			},
+		}},
+	}
+
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	require.Len(t, resources.Items, 1)
+	require.Equal(t, "10.0.0.99", resources.Items[0].PrivateIpv4)
+	require.Equal(t, "cluster_ip", resources.Items[0].Service)
+}
+
+// The fallback must not resurrect a headless service: a service whose only
+// cluster address is the "None" placeholder has no address to list.
+func TestServiceProviderSkipsHeadlessServiceWithOnlyClusterIPField(t *testing.T) {
+	provider := &K8sServiceProvider{
+		id: "test",
+		serviceClient: &corev1.ServiceList{Items: []corev1.Service{
+			{
+				Spec: corev1.ServiceSpec{
+					Type:      corev1.ServiceTypeClusterIP,
+					ClusterIP: "None",
+				},
+			},
+		}},
+	}
+
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, resources.Items)
+}
+
+// When the API server populates the list, it stays authoritative: the singular
+// field is not added on top of it.
+func TestServiceProviderPrefersClusterIPsList(t *testing.T) {
+	provider := &K8sServiceProvider{
+		id: "test",
+		serviceClient: &corev1.ServiceList{Items: []corev1.Service{
+			{
+				Spec: corev1.ServiceSpec{
+					Type:       corev1.ServiceTypeClusterIP,
+					ClusterIP:  "10.0.0.99",
+					ClusterIPs: []string{"10.0.0.11"},
+				},
+			},
+		}},
+	}
+
+	resources, err := provider.GetResource(context.Background())
+	require.NoError(t, err)
+	require.Len(t, resources.Items, 1)
+	require.Equal(t, "10.0.0.11", resources.Items[0].PrivateIpv4)
 }
