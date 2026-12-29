@@ -22,7 +22,10 @@ type serviceProvider struct {
 	headerList map[string]string
 }
 
-var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+)([a-z0-9-]+\.[a-z]{2,})(\.[a-z]{2,})?\b`)
+// The host is the capture group, so the scheme of a URL line is not part of the
+// name that reaches the inventory: a name carrying "https://" is not a hostname
+// for anything downstream and does not deduplicate against the bare name.
+var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2}(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z]{2}(?:[a-z0-9-]*[a-z0-9])?)?)\b`)
 
 // GetResource returns all the resources in the store for a provider.
 // A URL that cannot be fetched is reported and skipped, so one dead endpoint
@@ -95,19 +98,53 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		if line == "" {
 			continue
 		}
+		// A line that is a URL names one host, its own: the userinfo of
+		// https://token.private.example@api.example.com is a credential, not an
+		// asset, so only the hostname is read from it. The raw line is parsed,
+		// because decoding it first would let an encoded separator end the
+		// authority early and turn the userinfo into the host.
+		if parsed, err := url.Parse(line); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			// A wildcard label and a trailing dot are not part of the name, and
+			// both would otherwise keep it from deduplicating against the same
+			// host on a bare line. Nothing else of the hostname is touched.
+			host := strings.TrimSuffix(strings.TrimPrefix(parsed.Hostname(), "*."), ".")
+			if re.MatchString(host) {
+				subdomainSet[strings.ToLower(host)] = struct{}{}
+			}
+			continue
+		}
 		// QueryUnescape returns an empty string on an invalid escape, which
 		// used to drop the whole line; keep the raw line in that case
 		if unescaped, err := url.QueryUnescape(line); err == nil {
 			line = unescaped
 		}
-		for _, subdomain := range re.FindAllString(line, -1) {
-			subdomainSet[strings.ToLower(subdomain)] = struct{}{}
+		// A token that carries userinfo, with or without a password, names only
+		// the host after its last @: everything before it is a credential, and
+		// matching the token as it stands would read that credential as a name.
+		// A line that parses as a URL never reaches here, so this covers the
+		// tokens a URL parse does not take.
+		for _, token := range strings.FieldsFunc(line, isListDelimiter) {
+			if at := strings.LastIndexByte(token, '@'); at >= 0 {
+				token = token[at+1:]
+			}
+			for _, match := range re.FindAllStringSubmatch(token, -1) {
+				subdomainSet[strings.ToLower(match[1])] = struct{}{}
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return subdomainSet, err
 	}
 	return subdomainSet, nil
+}
+
+// isListDelimiter reports whether r separates two tokens of a list line.
+func isListDelimiter(r rune) bool {
+	switch r {
+	case ' ', '\t', '\r', '\n', ',', ';', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}':
+		return true
+	}
+	return false
 }
 
 // redactURL keeps only the scheme and host of a configured URL, because the

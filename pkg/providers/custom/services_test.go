@@ -204,3 +204,167 @@ func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 	_, err := (&Provider{client: client, urlList: []string{server.URL}}).Resources(context.Background())
 	require.ErrorContains(t, err, "404")
 }
+
+// A list line that is a URL, not a bare name, must still yield the host: the
+// scheme is not part of the asset, and a name carrying one is not a hostname
+// for anything downstream.
+func TestGetResourceStripsTheSchemeFromURLines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.com\nhttp://cdn.example.net/path?x=1\nplain.example.org\nHTTPS://Upper.Example.COM\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net", "plain.example.org", "upper.example.com"}, names)
+}
+
+// A URL line names its own host. The userinfo it may carry is a credential, so
+// it must not reach the inventory as an asset.
+func TestGetResourceDoesNotReadCredentialsAsNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://token.private.example@api.example.com\ncdn.example.net\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net"}, names)
+}
+
+// The same holds for a bare host line, where the userinfo is not part of a URL.
+func TestGetResourceDoesNotReadBareUserinfoAsAName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("token.private.example@api.example.com\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com"}, names)
+}
+
+// A URL line reduces to the same name a bare line does, so a trailing dot or a
+// wildcard label cannot keep one host from deduplicating against the other.
+func TestGetResourceNormalisesURLinesTheSameWayAsBareOnes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.com.\nhttps://*.cdn.example.net\napi.example.com\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net"}, names)
+}
+
+// A punycode label carries hyphens, so the name must survive intact instead of
+// being cut at the first one.
+func TestGetResourceKeepsPunycodeNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.xn--p1ai\napi.example.xn--p1ai\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.xn--p1ai"}, names)
+}
+
+// A suffix may be two characters, and a name may end in more than one of them:
+// the pattern must not drop api.example.io or cut x.api.example.co.uk short.
+func TestGetResourceKeepsTwoCharacterSuffixes(t *testing.T) {
+	cases := map[string]string{
+		"https://api.example.io":    "api.example.io",
+		"api.example.io":            "api.example.io",
+		"https://api.example.co.uk": "api.example.co.uk",
+		"x.api.example.co.uk":       "x.api.example.co.uk",
+		"https://a.example.de":      "a.example.de",
+		"api.example.xn--p1ai":      "api.example.xn--p1ai",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}
+
+// The shapes a list line comes in, so a change to the pattern cannot quietly
+// drop a suffix, cut a name short or keep a delimiter.
+func TestGetResourceNameShapes(t *testing.T) {
+	cases := map[string]string{
+		"api.example.io":                   "api.example.io",
+		"api.example.co.uk":                "api.example.co.uk",
+		"a.b.c.example.com":                "a.b.c.example.com",
+		"api.example.travel":               "api.example.travel",
+		"api-1.example.com":                "api-1.example.com",
+		"123.example.com":                  "123.example.com",
+		"sub.domain.example.museum":        "sub.domain.example.museum",
+		"https://api.example.com/path?q=1": "api.example.com",
+		"api.example.com:443":              "api.example.com",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}
+
+// A userinfo with a password is still a credential, and so is one inside a
+// longer line where the URL parse does not apply.
+func TestGetResourceDoesNotReadUserinfoWithAPassword(t *testing.T) {
+	cases := map[string]string{
+		"user.private.example:secret@api.example.com":                  "api.example.com",
+		"see https://user.private.example:secret@api.example.com here": "api.example.com",
+		"token.private.example@api.example.com":                        "api.example.com",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}
+
+// The shapes a credential can take on a list line, so no form of userinfo can
+// reach the inventory as an asset.
+func TestGetResourceUserinfoCannotReachTheInventory(t *testing.T) {
+	cases := map[string][]string{
+		"user.private.example:secret@api.example.com":          {"api.example.com"},
+		"user.private.example:secret@api.example.com/path?q=1": {"api.example.com"},
+		"https://user:p@ss@api.example.com":                    {"api.example.com"},
+		"ftp://user:pass@api.example.com":                      {"api.example.com"},
+		"user@api.example.com:8443":                            {"api.example.com"},
+		"see https://u.example:pass@api.example.com here":      {"api.example.com"},
+		"a.example.com,b.example.com":                          {"a.example.com", "b.example.com"},
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, want, names, "line %q", line)
+	}
+}
+
+// A percent-encoded separator in the userinfo must not end the authority: the
+// host is the one the URL names, not the credential before it.
+func TestGetResourceParsesURLinesBeforeDecoding(t *testing.T) {
+	cases := map[string][]string{
+		"https://token.private.example%2Fsecret@api.example.com": {"api.example.com"},
+		"https://token.private.example%40secret@api.example.com": {"api.example.com"},
+		"https://user%40private.example@api.example.com":         {"api.example.com"},
+		"%68ttps://api.example.com":                              {"api.example.com"},
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, want, names, "line %q", line)
+	}
+}
