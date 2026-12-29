@@ -107,6 +107,7 @@ func newCatalogServer(t *testing.T, tlsPair *tls.Certificate, prefix string) *ca
 	instances := []catalogEntry{
 		{Node: "node-1", Address: "10.0.0.1", ServiceName: "web", ServicePort: 80, ServiceTags: []string{"blue"}},
 		{Node: "node-2", Address: "10.0.0.2", ServiceName: "web", ServiceAddress: "10.0.1.2", ServicePort: 8080, ServiceTags: []string{"green"}},
+		{Node: "node-1", Address: "10.0.0.1", ServiceName: "web", ServicePort: 0, ServiceTags: []string{"blue"}},
 	}
 
 	mux := http.NewServeMux()
@@ -164,6 +165,10 @@ func requireEveryInstance(t *testing.T, provider *Provider) {
 
 	var got []string
 	for _, resource := range resources.Items {
+		// A service registered without a port has no endpoint to report: its
+		// address alone collapses into the node row rather than appearing as
+		// "address:0".
+		require.NotContains(t, resource.PublicIPv4+resource.PrivateIpv4, ":0")
 		got = append(got, resource.Service+" "+resource.PublicIPv4+resource.PrivateIpv4)
 	}
 	sort.Strings(got)

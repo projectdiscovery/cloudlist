@@ -62,13 +62,20 @@ func (d *resourceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 				} else {
 					nodeIP = item.Address
 				}
-				port := item.ServicePort
+				// A service registered without a port reports port 0, and
+				// "address:0" is not an endpoint anyone can scan. The address
+				// alone is the asset in that case; the node row already
+				// carries it when the service has no address of its own.
+				address := nodeIP
+				if item.ServicePort != 0 {
+					address = net.JoinHostPort(nodeIP, strconv.Itoa(item.ServicePort))
+				}
 
 				list.Append(&schema.Resource{
 					Provider:   providerName,
 					ID:         d.id,
 					Service:    item.ServiceName,
-					PublicIPv4: net.JoinHostPort(nodeIP, strconv.Itoa(port)),
+					PublicIPv4: address,
 				})
 			}
 		}
