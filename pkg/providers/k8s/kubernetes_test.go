@@ -1,13 +1,19 @@
 package k8s
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -87,4 +93,66 @@ func TestNewDefaultKubeconfigNotFound(t *testing.T) {
 
 	_, err := New(schema.OptionBlock{"use_default_kubeconfig": "true"})
 	require.ErrorContains(t, err, "no kubeconfig found")
+}
+
+// A user who selects only the ingress service must not need permission to list
+// services. A token that may read ingresses but not services is a common RBAC
+// setup, and listing services anyway failed the whole run with "could not list
+// kubernetes services" instead of listing the ingresses that were asked for.
+func TestResourcesDoesNotListServicesWhenOnlyIngressIsSelected(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/services"):
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+		case strings.HasSuffix(r.URL.Path, "/ingresses"):
+			fmt.Fprint(w, `{"kind":"IngressList","apiVersion":"networking.k8s.io/v1","metadata":{},"items":[{"metadata":{"name":"one"},"spec":{"rules":[{"host":"a.example.com"}]},"status":{}}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+
+	provider := &Provider{
+		id:        "test",
+		clientSet: clientset,
+		services:  schema.ServiceMap{"ingress": {}},
+	}
+
+	resources, err := provider.Resources(context.Background())
+	require.NoError(t, err)
+	require.Len(t, resources.Items, 1)
+	require.Equal(t, "a.example.com", resources.Items[0].DNSName)
+	for _, path := range paths {
+		require.NotContains(t, path, "/services")
+	}
+}
+
+// Selecting the service service still lists services, and a listing failure is
+// still reported rather than dropped.
+func TestResourcesReportsServiceListingFailureWhenSelected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+	}))
+	defer server.Close()
+
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+
+	provider := &Provider{
+		id:        "test",
+		clientSet: clientset,
+		services:  schema.ServiceMap{"service": {}},
+	}
+
+	_, err = provider.Resources(context.Background())
+	require.ErrorContains(t, err, "could not list kubernetes services")
 }
