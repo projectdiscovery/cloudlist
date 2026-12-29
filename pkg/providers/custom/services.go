@@ -116,19 +116,33 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 			}
 			continue
 		}
-		for _, loc := range re.FindAllStringSubmatchIndex(line, -1) {
-			// The text before an @ is userinfo on a bare host too, so a match
-			// that runs up to one is not a name.
-			if loc[1] < len(line) && line[loc[1]] == '@' {
-				continue
+		// A token that carries userinfo, with or without a password, names only
+		// the host after its last @: everything before it is a credential, and
+		// matching the token as it stands would read that credential as a name.
+		// A line that parses as a URL never reaches here, so this covers the
+		// tokens a URL parse does not take.
+		for _, token := range strings.FieldsFunc(line, isListDelimiter) {
+			if at := strings.LastIndexByte(token, '@'); at >= 0 {
+				token = token[at+1:]
 			}
-			subdomainSet[strings.ToLower(line[loc[2]:loc[3]])] = struct{}{}
+			for _, match := range re.FindAllStringSubmatch(token, -1) {
+				subdomainSet[strings.ToLower(match[1])] = struct{}{}
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return subdomainSet, err
 	}
 	return subdomainSet, nil
+}
+
+// isListDelimiter reports whether r separates two tokens of a list line.
+func isListDelimiter(r rune) bool {
+	switch r {
+	case ' ', '\t', '\r', '\n', ',', ';', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}':
+		return true
+	}
+	return false
 }
 
 // redactURL keeps only the scheme and host of a configured URL, because the

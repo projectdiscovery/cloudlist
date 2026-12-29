@@ -309,3 +309,43 @@ func TestGetResourceNameShapes(t *testing.T) {
 		require.ElementsMatch(t, []string{want}, names, "line %q", line)
 	}
 }
+
+// A userinfo with a password is still a credential, and so is one inside a
+// longer line where the URL parse does not apply.
+func TestGetResourceDoesNotReadUserinfoWithAPassword(t *testing.T) {
+	cases := map[string]string{
+		"user.private.example:secret@api.example.com":                  "api.example.com",
+		"see https://user.private.example:secret@api.example.com here": "api.example.com",
+		"token.private.example@api.example.com":                        "api.example.com",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}
+
+// The shapes a credential can take on a list line, so no form of userinfo can
+// reach the inventory as an asset.
+func TestGetResourceUserinfoCannotReachTheInventory(t *testing.T) {
+	cases := map[string][]string{
+		"user.private.example:secret@api.example.com":          {"api.example.com"},
+		"user.private.example:secret@api.example.com/path?q=1": {"api.example.com"},
+		"https://user:p@ss@api.example.com":                    {"api.example.com"},
+		"ftp://user:pass@api.example.com":                      {"api.example.com"},
+		"user@api.example.com:8443":                            {"api.example.com"},
+		"see https://u.example:pass@api.example.com here":      {"api.example.com"},
+		"a.example.com,b.example.com":                          {"a.example.com", "b.example.com"},
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, want, names, "line %q", line)
+	}
+}
