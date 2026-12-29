@@ -264,3 +264,24 @@ func TestGetResourceKeepsPunycodeNames(t *testing.T) {
 	names := dnsNames(t, newTestProvider(srv.URL))
 	require.ElementsMatch(t, []string{"api.example.xn--p1ai"}, names)
 }
+
+// A suffix may be two characters, and a name may end in more than one of them:
+// the pattern must not drop api.example.io or cut x.api.example.co.uk short.
+func TestGetResourceKeepsTwoCharacterSuffixes(t *testing.T) {
+	cases := map[string]string{
+		"https://api.example.io":    "api.example.io",
+		"api.example.io":            "api.example.io",
+		"https://api.example.co.uk": "api.example.co.uk",
+		"x.api.example.co.uk":       "x.api.example.co.uk",
+		"https://a.example.de":      "a.example.de",
+		"api.example.xn--p1ai":      "api.example.xn--p1ai",
+	}
+	for line, want := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(line + "\n"))
+		}))
+		names := dnsNames(t, newTestProvider(srv.URL))
+		srv.Close()
+		require.ElementsMatch(t, []string{want}, names, "line %q", line)
+	}
+}

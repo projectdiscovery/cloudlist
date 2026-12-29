@@ -25,7 +25,7 @@ type serviceProvider struct {
 // The host is the capture group, so the scheme of a URL line is not part of the
 // name that reaches the inventory: a name carrying "https://" is not a hostname
 // for anything downstream and does not deduplicate against the bare name.
-var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2}[a-z0-9-]*[a-z0-9](?:\.[a-z]{2}[a-z0-9-]*[a-z0-9])?)\b`)
+var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2}(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z]{2}(?:[a-z0-9-]*[a-z0-9])?)?)\b`)
 
 // GetResource returns all the resources in the store for a provider.
 // A URL that cannot be fetched is reported and skipped, so one dead endpoint
