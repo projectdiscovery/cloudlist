@@ -107,9 +107,9 @@ func TestResourcesDoesNotListServicesWhenOnlyIngressIsSelected(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/services"):
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+			_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
 		case strings.HasSuffix(r.URL.Path, "/ingresses"):
-			fmt.Fprint(w, `{"kind":"IngressList","apiVersion":"networking.k8s.io/v1","metadata":{},"items":[{"metadata":{"name":"one"},"spec":{"rules":[{"host":"a.example.com"}]},"status":{}}]}`)
+			_, _ = fmt.Fprint(w, `{"kind":"IngressList","apiVersion":"networking.k8s.io/v1","metadata":{},"items":[{"metadata":{"name":"one"},"spec":{"rules":[{"host":"a.example.com"}]},"status":{}}]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -140,7 +140,7 @@ func TestResourcesReportsServiceListingFailureWhenSelected(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+		_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
 	}))
 	defer server.Close()
 
