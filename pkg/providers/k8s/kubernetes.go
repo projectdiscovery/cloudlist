@@ -91,11 +91,14 @@ func (p *Provider) Services() []string {
 // Resources returns the provider for an resource deployment source.
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalList := schema.NewResources()
-	services, err := p.clientSet.CoreV1().Services("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, errkit.Wrap(err, "could not list kubernetes services")
-	}
+	// List only what was asked for. A token that may read ingresses but not
+	// services is a common RBAC setup, and listing services anyway failed the
+	// whole run for a user who selected only the ingress service.
 	if p.services.Has("service") {
+		services, err := p.clientSet.CoreV1().Services("").List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, errkit.Wrap(err, "could not list kubernetes services")
+		}
 		k8sServiceProvider := K8sServiceProvider{serviceClient: services, id: p.id}
 		serviceIPs, _ := k8sServiceProvider.GetResource(ctx)
 		finalList.Merge(serviceIPs)
