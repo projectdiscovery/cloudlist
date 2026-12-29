@@ -107,8 +107,11 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		// https://token.private.example@api.example.com is a credential, not an
 		// asset, so only the hostname is read from it.
 		if parsed, err := url.Parse(line); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-			if host := parsed.Hostname(); re.MatchString(host) {
-				subdomainSet[strings.ToLower(host)] = struct{}{}
+			// The capture, not the hostname as written: a trailing dot or a
+			// wildcard label would otherwise keep the name from deduplicating
+			// against the same host on a bare line.
+			if match := re.FindStringSubmatch(parsed.Hostname()); match != nil {
+				subdomainSet[strings.ToLower(match[1])] = struct{}{}
 			}
 			continue
 		}

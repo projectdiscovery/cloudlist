@@ -240,3 +240,15 @@ func TestGetResourceDoesNotReadBareUserinfoAsAName(t *testing.T) {
 	names := dnsNames(t, newTestProvider(srv.URL))
 	require.ElementsMatch(t, []string{"api.example.com"}, names)
 }
+
+// A URL line reduces to the same name a bare line does, so a trailing dot or a
+// wildcard label cannot keep one host from deduplicating against the other.
+func TestGetResourceNormalisesURLinesTheSameWayAsBareOnes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.com.\nhttps://*.cdn.example.net\napi.example.com\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net"}, names)
+}
