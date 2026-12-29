@@ -103,8 +103,22 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		if unescaped, err := url.QueryUnescape(line); err == nil {
 			line = unescaped
 		}
-		for _, match := range re.FindAllStringSubmatch(line, -1) {
-			subdomainSet[strings.ToLower(match[1])] = struct{}{}
+		// A line that is a URL names one host, its own: the userinfo of
+		// https://token.private.example@api.example.com is a credential, not an
+		// asset, so only the hostname is read from it.
+		if parsed, err := url.Parse(line); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			if host := parsed.Hostname(); re.MatchString(host) {
+				subdomainSet[strings.ToLower(host)] = struct{}{}
+			}
+			continue
+		}
+		for _, loc := range re.FindAllStringSubmatchIndex(line, -1) {
+			// The text before an @ is userinfo on a bare host too, so a match
+			// that runs up to one is not a name.
+			if loc[1] < len(line) && line[loc[1]] == '@' {
+				continue
+			}
+			subdomainSet[strings.ToLower(line[loc[2]:loc[3]])] = struct{}{}
 		}
 	}
 	if err := scanner.Err(); err != nil {

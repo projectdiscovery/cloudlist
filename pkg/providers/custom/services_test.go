@@ -217,3 +217,26 @@ func TestGetResourceStripsTheSchemeFromURLines(t *testing.T) {
 	names := dnsNames(t, newTestProvider(srv.URL))
 	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net", "plain.example.org", "upper.example.com"}, names)
 }
+
+// A URL line names its own host. The userinfo it may carry is a credential, so
+// it must not reach the inventory as an asset.
+func TestGetResourceDoesNotReadCredentialsAsNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://token.private.example@api.example.com\ncdn.example.net\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net"}, names)
+}
+
+// The same holds for a bare host line, where the userinfo is not part of a URL.
+func TestGetResourceDoesNotReadBareUserinfoAsAName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("token.private.example@api.example.com\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com"}, names)
+}
