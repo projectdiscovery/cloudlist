@@ -204,3 +204,16 @@ func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 	_, err := (&Provider{client: client, urlList: []string{server.URL}}).Resources(context.Background())
 	require.ErrorContains(t, err, "404")
 }
+
+// A list line that is a URL, not a bare name, must still yield the host: the
+// scheme is not part of the asset, and a name carrying one is not a hostname
+// for anything downstream.
+func TestGetResourceStripsTheSchemeFromURLines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("https://api.example.com\nhttp://cdn.example.net/path?x=1\nplain.example.org\nHTTPS://Upper.Example.COM\n"))
+	}))
+	defer srv.Close()
+
+	names := dnsNames(t, newTestProvider(srv.URL))
+	require.ElementsMatch(t, []string{"api.example.com", "cdn.example.net", "plain.example.org", "upper.example.com"}, names)
+}

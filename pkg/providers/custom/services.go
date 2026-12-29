@@ -22,7 +22,10 @@ type serviceProvider struct {
 	headerList map[string]string
 }
 
-var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+)([a-z0-9-]+\.[a-z]{2,})(\.[a-z]{2,})?\b`)
+// The host is the capture group, so the scheme of a URL line is not part of the
+// name that reaches the inventory: a name carrying "https://" is not a hostname
+// for anything downstream and does not deduplicate against the bare name.
+var re = regexp.MustCompile(`(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?)\b`)
 
 // GetResource returns all the resources in the store for a provider.
 // A URL that cannot be fetched is reported and skipped, so one dead endpoint
@@ -100,8 +103,8 @@ func (d *serviceProvider) fetchSubdomains(ctx context.Context, urlStr string) (m
 		if unescaped, err := url.QueryUnescape(line); err == nil {
 			line = unescaped
 		}
-		for _, subdomain := range re.FindAllString(line, -1) {
-			subdomainSet[strings.ToLower(subdomain)] = struct{}{}
+		for _, match := range re.FindAllStringSubmatch(line, -1) {
+			subdomainSet[strings.ToLower(match[1])] = struct{}{}
 		}
 	}
 	if err := scanner.Err(); err != nil {
