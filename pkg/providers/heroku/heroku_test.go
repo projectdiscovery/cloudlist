@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	heroku "github.com/heroku/heroku-go/v5"
@@ -59,5 +60,34 @@ func TestProvidersKeepTheirOwnTokens(t *testing.T) {
 		if header != "Bearer token-one" {
 			t.Errorf("first provider authenticated with %q, want %q (last configured token leaked into it)", header, "Bearer token-one")
 		}
+	}
+}
+
+func TestApplicationsAreListedByHostname(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"name": "example", "web_url": "https://example-0123456789ab.herokuapp.com/"},
+			{"name": "no-url", "web_url": null}
+		]`))
+	}))
+	defer server.Close()
+
+	provider, err := New(schema.OptionBlock{apiKey: "token"})
+	if err != nil {
+		t.Fatalf("could not create provider: %v", err)
+	}
+	provider.client.URL = server.URL
+	resources, err := provider.Resources(context.Background())
+	if err != nil {
+		t.Fatalf("could not list resources: %v", err)
+	}
+
+	var got []string
+	for _, resource := range resources.Items {
+		got = append(got, resource.DNSName)
+	}
+	if want := []string{"example-0123456789ab.herokuapp.com"}; !slices.Equal(got, want) {
+		t.Errorf("listed %q, want %q", got, want)
 	}
 }
