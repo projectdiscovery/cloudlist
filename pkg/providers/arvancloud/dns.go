@@ -32,18 +32,18 @@ func recordName(name, domain string) string {
 func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	domains, _, err := d.client.DomainApi.DomainsIndex(ctx).Execute()
+	domains, err := d.listDomains(ctx)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not get domains")
 	}
 
-	for _, domain := range domains.GetData() {
-		dnsRecords, _, err := d.client.DNSManagementApi.DnsRecordsIndex(ctx, domain.GetId()).Execute()
+	for _, domain := range domains {
+		dnsRecords, err := d.listRecords(ctx, domain.GetId())
 		if err != nil {
 			return nil, errors.Wrap(err, fmt.Sprintf("could not get dns records for domain `%s`", domain.GetName()))
 		}
 
-		for _, r := range dnsRecords.GetData() {
+		for _, r := range dnsRecords {
 			// It's for A/AAAA records that can have multiple values
 			arrayRecord := r.DnsRecordGenericArrayValue
 
@@ -91,4 +91,36 @@ func (d *dnsProvider) GetResource(ctx context.Context) (*schema.Resources, error
 	}
 
 	return list, nil
+}
+
+// listDomains returns the domains of the account across all pages.
+func (d *dnsProvider) listDomains(ctx context.Context) ([]r1c.Domain, error) {
+	var domains []r1c.Domain
+	for page := int32(1); ; page++ {
+		response, _, err := d.client.DomainApi.DomainsIndex(ctx).Page(page).Execute()
+		if err != nil {
+			return nil, err
+		}
+		domains = append(domains, response.GetData()...)
+		meta := response.GetMeta()
+		if page >= meta.GetLastPage() {
+			return domains, nil
+		}
+	}
+}
+
+// listRecords returns the DNS records of a domain across all pages.
+func (d *dnsProvider) listRecords(ctx context.Context, domain string) ([]r1c.DnsRecordGeneric, error) {
+	var records []r1c.DnsRecordGeneric
+	for page := int32(1); ; page++ {
+		response, _, err := d.client.DNSManagementApi.DnsRecordsIndex(ctx, domain).Page(page).Execute()
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, response.GetData()...)
+		meta := response.GetMeta()
+		if page >= meta.GetLastPage() {
+			return records, nil
+		}
+	}
 }
