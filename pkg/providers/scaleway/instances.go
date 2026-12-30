@@ -40,32 +40,24 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 		}
 
 		for _, server := range resp.Servers {
-			var ip4, ip6, privateIP4 string
-			if server.PublicIP != nil && server.PublicIP.Address != nil {
-				ip4 = server.PublicIP.Address.String()
-			}
-			if server.IPv6 != nil && server.IPv6.Address != nil {
-				ip6 = server.IPv6.Address.String()
-			}
-			if server.PrivateIP != nil {
-				privateIP4 = *server.PrivateIP
-			}
-			if privateIP4 != "" {
+			if server.PrivateIP != nil && *server.PrivateIP != "" {
 				list.Append(&schema.Resource{
 					Provider:    providerName,
 					ID:          d.id,
-					PrivateIpv4: privateIP4,
+					PrivateIpv4: *server.PrivateIP,
 					Service:     d.name(),
 				})
 			}
-			list.Append(&schema.Resource{
-				Provider:   providerName,
-				ID:         d.id,
-				PublicIPv4: ip4,
-				PublicIPv6: ip6,
-				Public:     true,
-				Service:    d.name(),
-			})
+			for _, ip := range server.PublicIPs {
+				list.Append(ipResource(d.id, ip.Address, d.name()))
+			}
+			// the deprecated fields can still hold the addresses of older servers
+			if ip := server.PublicIP; ip != nil { //nolint:staticcheck
+				list.Append(ipResource(d.id, ip.Address, d.name()))
+			}
+			if ip := server.IPv6; ip != nil { //nolint:staticcheck
+				list.Append(ipResource(d.id, ip.Address, d.name()))
+			}
 		}
 	}
 	if len(list.Items) == 0 && firstErr != nil {

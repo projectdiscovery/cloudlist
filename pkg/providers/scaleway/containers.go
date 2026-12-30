@@ -28,12 +28,12 @@ func (d *containerProvider) GetContainers(ctx context.Context) (*schema.Resource
 	var listingErr error
 
 	err := forEachLocality(d.containerAPI.Regions(), func(region scw.Region) error {
-		namespaces, err := d.containerAPI.ListNamespaces(&container.ListNamespacesRequest{Region: region}, scw.WithAllPages(), scw.WithContext(ctx))
+		namespaces, err := d.containerAPI.ListNamespaces(&container.ListNamespacesRequest{Region: region}, scw.WithAllPages(), scw.WithContext(ctx)) //nolint:staticcheck // v1beta1 is deprecated but still served
 		if err != nil {
 			return err
 		}
 		for _, namespace := range namespaces.Namespaces {
-			resp, err := d.containerAPI.ListContainers(&container.ListContainersRequest{Region: region, NamespaceID: namespace.ID}, scw.WithAllPages(), scw.WithContext(ctx))
+			resp, err := d.containerAPI.ListContainers(&container.ListContainersRequest{Region: region, NamespaceID: namespace.ID}, scw.WithAllPages(), scw.WithContext(ctx)) //nolint:staticcheck // v1beta1 is deprecated but still served
 			if err != nil {
 				listingErr = err
 				continue
