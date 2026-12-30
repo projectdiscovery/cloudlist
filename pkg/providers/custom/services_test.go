@@ -2,12 +2,15 @@ package custom
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/cloudlist/pkg/schema"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
@@ -203,4 +206,144 @@ func TestResourcesReportsAnUnreadableURL(t *testing.T) {
 	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
 	_, err := (&Provider{client: client, urlList: []string{server.URL}}).Resources(context.Background())
 	require.ErrorContains(t, err, "404")
+}
+
+func TestCustomClientCheckRedirect(t *testing.T) {
+	newReq := func(raw string, headers map[string]string) *http.Request {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, raw, nil)
+		require.NoError(t, err)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+
+	t.Run("cross-host strips api key and keeps accept", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t", "Accept": "text/plain"})
+		next := newReq("https://other.example/v2", map[string]string{"X-API-Key": "s3cr3t", "Accept": "text/plain"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+		require.Equal(t, "text/plain", next.Header.Get("Accept"))
+	})
+
+	t.Run("same-host https to http strips api key and auth", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t", "Authorization": "Bearer s3cr3t"})
+		next := newReq("http://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t", "Authorization": "Bearer s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+		require.Empty(t, next.Header.Get("Authorization"))
+	})
+
+	t.Run("four-hop http-https-http-http strips headers", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		hop2 := newReq("https://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		hop3 := newReq("http://api.example.com/v3", nil)
+		next := newReq("http://api.example.com/v4", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first, hop2, hop3}))
+		require.Empty(t, next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("same-host https redirect keeps headers", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://sub.api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Equal(t, "s3cr3t", next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("http to https upgrade keeps headers", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		require.NoError(t, checkRedirect(next, []*http.Request{first}))
+		require.Equal(t, "s3cr3t", next.Header.Get("X-API-Key"))
+	})
+
+	t.Run("zoned ipv6 is never a subdomain", func(t *testing.T) {
+		require.False(t, isDomainOrSubdomain("2001:db8::1%.api.example.com", "api.example.com"))
+		require.False(t, isDomainOrSubdomain("::1%25.api.example.com", "api.example.com"))
+	})
+
+	t.Run("stops after 10 redirects", func(t *testing.T) {
+		origin := newReq("https://api.example.com/v1", nil)
+		via := make([]*http.Request, 10)
+		for i := range via {
+			via[i] = origin
+		}
+		require.EqualError(t, checkRedirect(origin, via), "stopped after 10 redirects")
+	})
+}
+
+type http2StatusLineOnce struct {
+	net.Listener
+	answered atomic.Bool
+}
+
+func (l *http2StatusLineOnce) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || !l.answered.CompareAndSwap(false, true) {
+			return c, err
+		}
+		_, _ = c.Read(make([]byte, 4096))
+		_, _ = c.Write([]byte("HTTP/2 200 OK\r\nContent-Length: 0\r\n\r\n"))
+		_ = c.Close()
+	}
+}
+
+type rewriteHostTransport struct {
+	from string
+	to   string
+	base http.RoundTripper
+}
+
+func (rt rewriteHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == rt.from {
+		clone := req.Clone(req.Context())
+		clone.URL.Host = rt.to
+		return rt.base.RoundTrip(clone)
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func TestCustomClientFallbackRedirectStripsHeaders(t *testing.T) {
+	gotAPIKey := make(chan string, 1)
+	gotAccept := make(chan string, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey <- r.Header.Get("X-API-Key")
+		gotAccept <- r.Header.Get("Accept")
+		_, _ = w.Write([]byte("ok\n"))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://other.invalid/final", http.StatusFound)
+	}))
+	onceLn := &http2StatusLineOnce{Listener: origin.Listener}
+	origin.Listener = onceLn
+	origin.Start()
+	defer origin.Close()
+
+	provider, err := New(schema.OptionBlock{})
+	require.NoError(t, err)
+	defer provider.client.HTTPClient.CloseIdleConnections()
+	defer provider.client.HTTPClient2.CloseIdleConnections()
+
+	// Rewrite the redirected host only at transport level so CheckRedirect still
+	// observes a cross-host redirect without relying on DNS or extra loopback IPs.
+	targetHost := target.Listener.Addr().String()
+	for _, c := range []*http.Client{provider.client.HTTPClient, provider.client.HTTPClient2} {
+		c.Transport = rewriteHostTransport{from: "other.invalid", to: targetHost, base: c.Transport}
+	}
+
+	req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-API-Key", "s3cr3t")
+	req.Header.Set("Accept", "text/plain")
+
+	resp, err := provider.client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.True(t, onceLn.answered.Load(), "expected fallback path to trigger")
+	require.Empty(t, <-gotAPIKey)
+	require.Equal(t, "text/plain", <-gotAccept)
 }
