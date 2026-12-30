@@ -345,6 +345,9 @@ func (ob *OptionBlock) UnmarshalYAML(unmarshal func(interface{}) error) error {
 			}
 			(*ob)[key] = strings.Join(strArr, ",")
 		default:
+			if value == nil {
+				continue
+			}
 			(*ob)[key] = fmt.Sprint(value)
 		}
 	}
