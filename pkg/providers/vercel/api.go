@@ -104,7 +104,7 @@ func (c *vercelClient) request(ctx context.Context, method string, path string, 
 		var responseBody map[string]interface{}
 		err = json.NewDecoder(res.Body).Decode(&responseBody)
 		if err != nil {
-			return nil, fmt.Errorf("response returned status code %d, path: %s", res.StatusCode, path)
+			return nil, fmt.Errorf("response returned status code %d, path: %s: %w", res.StatusCode, path, err)
 		}
 
 		// Try to prettyprint the response body

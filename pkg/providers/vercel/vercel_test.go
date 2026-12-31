@@ -195,3 +195,41 @@ func TestResourcesHonorsContextCancellation(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+type canceled503Transport struct{ closed int32 }
+
+func (c *canceled503Transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Status:     "503 Service Unavailable",
+		Header:     http.Header{},
+		Body:       closeTracker{Reader: errReader{err: context.Canceled}, closed: &c.closed},
+		Request:    r,
+	}, nil
+}
+
+func TestNon2xxDecodePreservesContextCanceled(t *testing.T) {
+	provider, err := New(map[string]string{apiAccessToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &canceled503Transport{}
+	provider.client.httpClient.Transport = tr
+
+	_, err = provider.Resources(context.Background())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled to be preserved, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected status code 503 in error, got %v", err)
+	}
+	if got := atomic.LoadInt32(&tr.closed); got != 1 {
+		t.Fatalf("response body closed %d times, want 1", got)
+	}
+}
