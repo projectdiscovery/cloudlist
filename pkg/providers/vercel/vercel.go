@@ -57,8 +57,9 @@ const apiTeamID = "vercel_team_id"
 func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 	finalResources := schema.NewResources()
 	var until int64
+	seenUntil := make(map[int64]struct{})
 	for {
-		projects, err := p.client.ListProjects(ListProjectsRequest{Until: until})
+		projects, err := p.client.ListProjects(ctx, ListProjectsRequest{Until: until})
 		if err != nil {
 			return nil, err
 		}
@@ -90,7 +91,15 @@ func (p *Provider) Resources(ctx context.Context) (*schema.Resources, error) {
 		if projects.Pagination.Next == nil {
 			break
 		}
-		until = *projects.Pagination.Next
+		next := *projects.Pagination.Next
+		if next <= 0 {
+			break
+		}
+		if _, seen := seenUntil[next]; seen {
+			break
+		}
+		seenUntil[next] = struct{}{}
+		until = next
 	}
 	return finalResources, nil
 }

@@ -2,6 +2,7 @@ package vercel
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -54,14 +55,14 @@ func newApiRequest(method string, path string, ResponseTarget interface{}) apiRe
 }
 
 // Call the Vercel API and unmarshal its response directly
-func (c *vercelClient) Call(req apiRequest) error {
+func (c *vercelClient) Call(ctx context.Context, req apiRequest) error {
 	path := req.Path
 	query := req.Query.Encode()
 	if query != "" {
 		path = fmt.Sprintf("%s?%s", path, query)
 	}
 
-	httpResponse, err := c.request(req.Method, path, req.Body)
+	httpResponse, err := c.request(ctx, req.Method, path, req.Body)
 	if err != nil {
 		return err
 	}
@@ -79,12 +80,12 @@ func (c *vercelClient) Call(req apiRequest) error {
 }
 
 // Perform a request and return its response
-func (c *vercelClient) request(method string, path string, body interface{}) (*http.Response, error) {
+func (c *vercelClient) request(ctx context.Context, method string, path string, body interface{}) (*http.Response, error) {
 	payload, err := marshalBody(body)
 	if err != nil {
 		return nil, errors.Wrap(err, "unable to marshal request body")
 	}
-	req, err := http.NewRequest(method, fmt.Sprintf("%s%s", c.url, path), payload)
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s%s", c.url, path), payload)
 	if err != nil {
 		return nil, errors.Wrap(err, "unable to create request")
 	}
@@ -134,7 +135,7 @@ func marshalBody(body interface{}) (io.Reader, error) {
 // Endpoints implementations below
 // ------------------------------
 
-func (c *vercelClient) ListProjects(req ListProjectsRequest) (res ListProjectsResponse, err error) {
+func (c *vercelClient) ListProjects(ctx context.Context, req ListProjectsRequest) (res ListProjectsResponse, err error) {
 	apiRequest := newApiRequest("GET", "/v8/projects", &res)
 	if c.config.Teamid != "" {
 		apiRequest.Query.Add("teamId", c.config.Teamid)
@@ -147,7 +148,7 @@ func (c *vercelClient) ListProjects(req ListProjectsRequest) (res ListProjectsRe
 	if req.Until > 0 {
 		apiRequest.Query.Add("until", strconv.FormatInt(req.Until, 10))
 	}
-	err = c.Call(apiRequest)
+	err = c.Call(ctx, apiRequest)
 	if err != nil {
 		return ListProjectsResponse{}, fmt.Errorf("unable to fetch projects: %w", err)
 	}
