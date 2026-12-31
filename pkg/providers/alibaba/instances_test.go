@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
@@ -73,4 +74,55 @@ func publicIPs(resources *schema.Resources) []string {
 		ips = append(ips, item.PublicIPv4)
 	}
 	return ips
+}
+
+func TestInstancesStopsOnRepeatedNextToken(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n > 5 {
+			t.Errorf("repeated NextToken caused unbounded pagination (%d requests)", n)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		ip := "47.88.1.1"
+		if n == 2 {
+			ip = "47.88.1.2"
+		}
+		_, _ = w.Write([]byte(`{"RequestId":"1","Instances":{"Instance":[{"PublicIpAddress":{"IpAddress":["` + ip + `"]}}]},"NextToken":"loop"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := ecs.NewClientWithOptions("cn-hangzhou", sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(false), credentials.NewAccessKeyCredential("test", "test"))
+	require.NoError(t, err)
+	client.Domain = strings.TrimPrefix(server.URL, "http://")
+
+	resources, err := (&instanceProvider{id: "test", client: client}).GetResource(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, []string{"47.88.1.1", "47.88.1.2"}, publicIPs(resources))
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestInstancesStopsOnCanceledContext(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) > 5 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"RequestId":"1","Instances":{"Instance":[{"PublicIpAddress":{"IpAddress":["47.88.1.1"]}}]},"NextToken":"page-2"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := ecs.NewClientWithOptions("cn-hangzhou", sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(false), credentials.NewAccessKeyCredential("test", "test"))
+	require.NoError(t, err)
+	client.Domain = strings.TrimPrefix(server.URL, "http://")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = (&instanceProvider{id: "test", client: client}).GetResource(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int32(0), calls.Load())
 }

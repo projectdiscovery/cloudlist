@@ -2,6 +2,7 @@ package alibaba
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/ecs"
@@ -26,7 +27,11 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	// The default page size is 10; 100 is the API maximum.
 	request.MaxResults = requests.NewInteger(100)
 
+	seenTokens := make(map[string]struct{})
 	for {
+		if err := ctx.Err(); err != nil {
+			return list, err
+		}
 		response, err := d.client.DescribeInstances(request)
 		if err != nil {
 			// A later page can fail after earlier instances were collected.
@@ -55,6 +60,10 @@ func (d *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 		if response.NextToken == "" {
 			break
 		}
+		if _, dup := seenTokens[response.NextToken]; dup {
+			return list, fmt.Errorf("alibaba instances pagination repeated next token")
+		}
+		seenTokens[response.NextToken] = struct{}{}
 		request.NextToken = response.NextToken
 	}
 
