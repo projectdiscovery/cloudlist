@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
@@ -246,4 +247,32 @@ func TestVerify(t *testing.T) {
 			})))
 		})
 	}
+}
+
+func TestALBStopsOnRepeatedNextToken(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n > 5 {
+			t.Errorf("repeated NextToken caused unbounded ALB pagination (%d requests)", n)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		dns := "alb-1.cn-hangzhou.alb.aliyuncs.com"
+		if n == 2 {
+			dns = "alb-2.cn-hangzhou.alb.aliyuncs.com"
+		}
+		_, _ = w.Write([]byte(`{"NextToken":"loop","LoadBalancers":[{"DNSName":"` + dns + `","AddressType":"Internet"}]}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := alb.NewClientWithOptions("cn-hangzhou", sdk.NewConfig().WithScheme("HTTP").WithAutoRetry(false), credentials.NewAccessKeyCredential("test", "test"))
+	require.NoError(t, err)
+	client.Domain = strings.TrimPrefix(server.URL, "http://")
+
+	resources, err := (&albProvider{id: "test", client: client}).GetResource(context.Background())
+	require.Error(t, err)
+	require.Len(t, resources.Items, 2)
+	assert.Equal(t, int32(2), calls.Load())
 }

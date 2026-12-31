@@ -2,6 +2,7 @@ package alibaba
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/alb"
@@ -24,7 +25,11 @@ func (d *albProvider) GetResource(ctx context.Context) (*schema.Resources, error
 
 	request := alb.CreateListLoadBalancersRequest()
 	request.MaxResults = requests.NewInteger(pageSize)
+	seenTokens := make(map[string]struct{})
 	for {
+		if err := ctx.Err(); err != nil {
+			return list, err
+		}
 		response, err := d.client.ListLoadBalancers(request)
 		if err != nil {
 			return list, err
@@ -43,6 +48,10 @@ func (d *albProvider) GetResource(ctx context.Context) (*schema.Resources, error
 		if response.NextToken == "" {
 			break
 		}
+		if _, dup := seenTokens[response.NextToken]; dup {
+			return list, fmt.Errorf("alibaba alb pagination repeated next token")
+		}
+		seenTokens[response.NextToken] = struct{}{}
 		request.NextToken = response.NextToken
 	}
 	return list, nil
