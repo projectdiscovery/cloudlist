@@ -7,6 +7,7 @@ import (
 	"github.com/gophercloud/gophercloud/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/pagination"
 	"github.com/projectdiscovery/cloudlist/pkg/schema"
+	"github.com/projectdiscovery/cloudlist/pkg/schema/validate"
 	"github.com/projectdiscovery/gologger"
 )
 
@@ -24,7 +25,12 @@ func (d *instanceProvider) name() string {
 func (p *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, error) {
 	list := schema.NewResources()
 
-	err := servers.List(p.client, nil).EachPage(func(page pagination.Page) (bool, error) {
+	validator, err := validate.NewValidator()
+	if err != nil {
+		return nil, err
+	}
+
+	err = servers.List(p.client, nil).EachPage(func(page pagination.Page) (bool, error) {
 		s, err := servers.ExtractServers(page)
 		if err != nil {
 			return false, err
@@ -43,18 +49,21 @@ func (p *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 					if !ok {
 						continue
 					}
-					if address["OS-EXT-IPS:type"] == "floating" {
-						addr, ok := address["addr"].(string)
-						if !ok {
-							continue
-						}
-						list.Append(&schema.Resource{
-							Provider:    providerName,
-							ID:          p.id,
-							PrivateIpv4: addr,
-							Service:     p.name(),
-						})
+					addr, ok := address["addr"].(string)
+					if !ok {
+						continue
 					}
+					// A server attached to a public network has no floating
+					// IP, only public fixed addresses. Private ones are left out.
+					if address["OS-EXT-IPS:type"] != "floating" && !isPublicIP(validator, addr) {
+						continue
+					}
+					list.Append(&schema.Resource{
+						Provider:    providerName,
+						ID:          p.id,
+						PrivateIpv4: addr,
+						Service:     p.name(),
+					})
 				}
 			}
 		}
@@ -68,4 +77,13 @@ func (p *instanceProvider) GetResource(ctx context.Context) (*schema.Resources, 
 	}
 
 	return list, nil
+}
+
+func isPublicIP(validator *validate.Validator, addr string) bool {
+	switch validator.Identify(addr) {
+	case validate.PublicIPv4, validate.PublicIPv6:
+		return true
+	default:
+		return false
+	}
 }
