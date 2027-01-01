@@ -36,10 +36,17 @@ func (d *cloudVMProvider) GetResource(ctx context.Context) (*schema.Resources, e
 						continue
 					}
 					nic := instance.NetworkInterfaces[0]
-					if len(nic.AccessConfigs) == 0 {
+					if len(nic.AccessConfigs) == 0 && len(nic.Ipv6AccessConfigs) == 0 {
 						continue
 					}
-					cfg := nic.AccessConfigs[0]
+					var publicIPv4, publicIPv6 string
+					if len(nic.AccessConfigs) > 0 {
+						publicIPv4 = nic.AccessConfigs[0].NatIP
+					}
+					// External IPv6 addresses are only set in ipv6AccessConfigs
+					if len(nic.Ipv6AccessConfigs) > 0 {
+						publicIPv6 = nic.Ipv6AccessConfigs[0].ExternalIpv6
+					}
 
 					var metadata map[string]string
 					if d.extendedMetadata {
@@ -50,8 +57,8 @@ func (d *cloudVMProvider) GetResource(ctx context.Context) (*schema.Resources, e
 						ID:         d.id,
 						Public:     true,
 						Provider:   providerName,
-						PublicIPv4: cfg.NatIP,
-						PublicIPv6: cfg.ExternalIpv6,
+						PublicIPv4: publicIPv4,
+						PublicIPv6: publicIPv6,
 						Service:    d.name(),
 						Metadata:   metadata,
 					})
