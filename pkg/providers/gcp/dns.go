@@ -67,7 +67,7 @@ func (d *cloudDNSProvider) parseRecordsForResourceSet(r *dns.ResourceRecordSetsL
 			}
 
 			dst := &schema.Resource{
-				DNSName:  resource.Name,
+				DNSName:  strings.TrimSuffix(resource.Name, "."),
 				Public:   true,
 				ID:       d.id,
 				Provider: providerName,

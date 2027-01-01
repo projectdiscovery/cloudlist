@@ -948,7 +948,7 @@ func (p *OrganizationProvider) extractComputeInstanceIPs(data *structpb.Struct, 
 }
 
 func (p *OrganizationProvider) extractDNSRecordData(data *structpb.Struct, resource *schema.Resource) {
-	resource.DNSName = getStringField(data, "name")
+	resource.DNSName = strings.TrimSuffix(getStringField(data, "name"), ".")
 
 	rrdatas, ok := data.Fields["rrdatas"]
 	if !ok {
